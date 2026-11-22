@@ -8,17 +8,23 @@ A leader arm with AS5600 magnetic angle sensors is moved by hand. A follower arm
 leader sensors -> leader ESP32 -> (UDP) -> RPi bridge -> (UDP) -> follower ESP32 -> PCA9685 -> servos
 ```
 
-## Subsystems
+## Repository layout
 
-| ID | Subsystem | Folder |
+One repo, one folder per subsystem. Everything a subsystem owns lives in its folder. Anything two subsystems depend on lives in `common/` or `docs/`.
+
+| Folder | Subsystem | Contents |
 | --- | --- | --- |
-| S0 | Mechanical | `hardware/cad/` |
-| S1 | Leader arm | `firmware/leader-esp32/` |
-| S2 | Follower arm | `firmware/follower-esp32/` |
-| S3 | Communication and middleware | `rpi/` |
-| S4 | RC car | `firmware/rc-car/` |
-| S5 | AI and perception | `ai/` |
-| S6 | Systems engineering (docs and tests) | `docs/`, `tests/`, `tools/` |
+| `leader-arm/` | S0 and S1 | `cad/`, `firmware/`, `docs/`, `tests/` |
+| `follower-arm/` | S0 and S2 | `cad/`, `firmware/`, `docs/`, `tests/` |
+| `bridge/` | S3 (RPi side) | `src/`, `micro-ros-agent/`, `docs/`, `tests/` |
+| `rc-car/` | S0 and S4 | `cad/`, `firmware/`, `docs/`, `tests/` |
+| `ai/` | S5 | `src/`, `docs/`, `tests/` |
+| `common/` | S3 (shared) | `interface/` (message format, topics), `config/` (shared settings) |
+| `docs/` | S6 (system level) | `requirements/`, `wiring/`, `timing/`, `templates/`, `integration/` |
+| `tests/integration/` | S6 | Tests for gates I1 to I6 |
+| `tools/` | S6 | Latency and log analysis scripts |
+
+Each subsystem's `docs/` folder holds its own wiring diagram, state machine, test cases and function and variable reference. The system-level wiring diagram, the requirements document and the timing analysis live in the top-level `docs/`.
 
 ## Phases and integration gates
 
@@ -27,23 +33,12 @@ leader sensors -> leader ESP32 -> (UDP) -> RPi bridge -> (UDP) -> follower ESP32
 
 Each gate repeats the tests of the gates before it. The full list is in the requirements document.
 
-## Documentation
-
-| Document | Folder |
-| --- | --- |
-| Functional requirements (IDs like `S1-FR-03`) | `docs/requirements/` |
-| Wiring diagrams | `docs/wiring/` |
-| State machines | `docs/state-machines/` |
-| Test documentation | `docs/test/` |
-| Function and variable documentation | `docs/api-reference/` |
-| Timing analysis (before and after RTOS) | `docs/timing/` |
-| Document templates | `docs/templates/` |
-
 ## Working rules
 
 - One change, one branch, one pull request. Name branches `<subsystem>/<short-topic>`, for example `s1/tca-multi-read`.
 - A hardware change and its wiring diagram update go in the same pull request.
 - A pull request that changes behaviour names the requirement IDs it covers and links its test result.
+- A change in `common/` needs review from the owner of each side of the interface (see `CODEOWNERS`).
 - Network settings and gains live in per-node config files, not in source code.
 
 ## Status
