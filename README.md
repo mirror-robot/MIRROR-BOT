@@ -33,3 +33,4 @@ Physical joint movement is checked separately on the bench.
 - Verify joint direction and travel against the configured limits.
 - Interrupt the command link and verify the agreed local response.
 - Attach bench results and link any matching Pi pull request.
+
