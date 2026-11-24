@@ -1,0 +1,33 @@
+# Raspberry Pi and ROS 2
+
+The Raspberry Pi connects the leader, follower, and rover controllers.
+It also runs mode coordination, Teach and Replay, and vision.
+
+## Branch workflow
+
+- All three subsystem teams contribute Pi-side work through raspi-dev.
+- Keep ROS 2 package source under `ros2_ws/src/`.
+- The Pi maintainer coordinates review and promotion from raspi-dev to Raspi.
+- When an interface changes, review it with both the sending and receiving
+  teams. Link the matching firmware pull request.
+
+## What belongs here
+
+- ROS 2 communication gateways for the three ESP32 controllers.
+- Shared ROS 2 messages, services, and actions.
+- Mode coordination, trajectory recording and playback, and vision.
+- Pi configuration and launch files.
+
+## First milestone
+
+Receive six valid leader joint angles on `/leader/joint_states`.
+Move one joint at a time and confirm the right value changes on the Pi.
+
+## Before opening a pull request
+
+- Record the Pi OS, ROS 2 distribution, dependencies, and launch command used.
+- Check that the affected packages build and launch.
+- Verify the changed topic, service, or action with the matching firmware
+  or a test publisher.
+- For mode changes, verify that rover drive and arm motion cannot be active
+  at the same time.
