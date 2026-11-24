@@ -1,70 +1,44 @@
-# Robotic Manipulation and Mobile Robotics Platform
+# Raspberry Pi
 
-This repository contains the ESP32 firmware and Raspberry Pi software
-for the leader arm, follower arm, and rover.
-
-## Repository layout
-
-| Path | Contents |
-|---|---|
-| `firmware/leader_arm/` | Leader encoders, calibration, and FreeRTOS tasks |
-| `firmware/follower_arm/` | Follower servo control and command validation |
-| `firmware/rover_esp32/` | Rover motor control, encoders, and IMU |
-| `ros2_ws/` | Raspberry Pi packages, interfaces, and launch files |
-| `hardware/` | Schematics, wiring, CAD, and bills of materials |
-| `docs/` | Architecture and interface documentation |
-| `tests/integration/` | Full-system test procedures and results |
-
-## Integration workflow
-
-1. Each team develops and bench-tests changes on its dev branch.
-2. The subsystem leader promotes reviewed changes to its finalized branch.
-3. The integration maintainer brings compatible versions of the firmware
-   and Pi software into integration-dev.
-4. Record the tested commits, hardware configuration, and test results.
-5. Open a pull request from integration-dev to Main after integration passes.
-
-## End-to-end checks
-
-- The Pi receives all six leader joint readings in the correct order.
-- Teach mirrors the leader while recording. If the follower disconnects,
-  the recording is marked interrupted and excluded from normal Replay.
-- Replay moves the follower to the first recorded pose, runs the
-  trajectory, and holds the final pose after normal completion.
-- Only one motion mode is active at a time. The rover stays stopped
-  during arm modes.
-- Command loss and recovery follow the agreed behavior for each subsystem.
-
-# Raspberry Pi and ROS 2
-
-The Raspberry Pi connects the leader, follower, and rover controllers.
-It also runs mode coordination, Teach and Replay, and vision.
+The Raspberry Pi runs the ROS 2 software that connects the leader arm,
+follower arm, and rover. It manages motion modes, mirrors the leader during
+Teach, records joint trajectories, and sends targets to the follower during Replay.
 
 ## Branch workflow
 
-- All three subsystem teams contribute Pi-side work through raspi-dev.
-- Keep ROS 2 package source under `ros2_ws/src/`.
-- The Pi maintainer coordinates review and promotion from raspi-dev to Raspi.
-- When an interface changes, review it with both the sending and receiving
-  teams. Link the matching firmware pull request.
+- The subsystem leader and assistant develop and test on `raspi-dev`.
+- The subsystem leader reviews the work and promotes it by pull request
+  to the finalized Raspberry Pi branch.
+- Firmware changes go through the corresponding ESP32 dev branch.
+  Link the matching pull requests when an interface change affects both sides.
 
-## What belongs here
+## What this team owns
 
-- ROS 2 communication gateways for the three ESP32 controllers.
-- Shared ROS 2 messages, services, and actions.
-- Mode coordination, trajectory recording and playback, and vision.
-- Pi configuration and launch files.
+- ROS 2 packages, launch files, and Pi-side subsystem interfaces.
+- Leader joint ordering and freshness checks before forwarding targets.
+- Teach recording, Replay execution, and recording status.
+- Motion-mode coordination so only one mode is active at a time
+  and the rover stays stopped during arm modes.
+- Pi-side handling of subsystem disconnects and reconnects.
 
 ## First milestone
 
-Receive six valid leader joint angles on `/leader/joint_states`.
-Move one joint at a time and confirm the right value changes on the Pi.
+Receive all six leader joint readings in the agreed order. Move one
+leader joint at a time and verify that the corresponding reading
+updates. Forward a valid target to one follower servo and confirm
+that the controller reports the applied command.
+
+The proposed follower interfaces are `/follower/joint_commands` and
+`/follower/status`. Confirm physical movement separately on the bench.
 
 ## Before opening a pull request
 
-- Record the Pi OS, ROS 2 distribution, dependencies, and launch command used.
-- Check that the affected packages build and launch.
-- Verify the changed topic, service, or action with the matching firmware
-  or a test publisher.
-- For mode changes, verify that rover drive and arm motion cannot be active
-  at the same time.
+- Record the Raspberry Pi model, ROS 2 distribution, build steps, and launch command.
+- Verify that Teach mirrors the leader while recording. Disconnect the
+  follower and confirm the recording is marked interrupted and excluded
+  from normal Replay.
+- Verify that Replay moves to the first recorded pose, runs the trajectory,
+  and holds the final pose after normal completion.
+- Verify that only one motion mode is active and the rover stays stopped
+  during arm modes.
+- Attach test results and link any matching firmware pull requests.
