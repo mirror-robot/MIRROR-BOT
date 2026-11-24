@@ -27,10 +27,6 @@ The leader arm uses an ESP32 to read six joint encoders. The firmware applies jo
 - The Pi receives all six readings in the agreed order.
 - A missing encoder reading or a dropped connection is detected. The Pi can distinguish fresh joint readings from stale data.
 
-## Project files
-
-- [Leader Arm Wiring Schematic](https://chatgpt.com/library?file_id=libfile_d5f243358fe88191aef68d097b817189&account_id=personal)
-- [Leader Arm Bring-Up Tests](https://chatgpt.com/library?file_id=libfile_2e4e949c18f48191b48901a40db00e91&account_id=personal)
 
 ## Open interface decision
 
