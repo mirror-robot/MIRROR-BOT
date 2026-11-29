@@ -1,0 +1,100 @@
+// motion.h - all the motion logic for the Follower arm (current version: v1).
+// No Arduino code in here, so it can also be tested on a PC.
+// The only two hardware things it needs are declared at the bottom
+// (hwWriteTicks, hwDelay). The .ino provides the real ones.
+
+#pragma once
+
+// ---------------- Constants (change these at the top) ----------------
+const int NUM_JOINTS = 6;                 // base (0) ... gripper (5)
+const int JOINT_CHANNEL[NUM_JOINTS] = {0, 1, 2, 3, 4, 5};  // PCA9685 channel per joint
+
+const float PWM_FREQ_HZ  = 50.0;          // servo signal frequency
+const float PULSE_MIN_US = 600.0;         // pulse width at 0 degrees
+const float PULSE_MAX_US = 2400.0;        // pulse width at 180 degrees
+
+const float HOME_ANGLE   = 90.0;          // rest position
+const float WIGGLE_ANGLE = 130.0;         // small but visible move (+20 degrees)
+
+const int STARTUP_DELAY_MS = 400;         // pause between servos at startup
+const int MOVE_TIME_MS     = 600;         // how long each smooth move takes
+const int HOLD_OUT_MS      = 300;         // wait at 110
+const int HOLD_HOME_MS     = 500;         // wait at 90
+
+const int UPDATE_RATE_HZ = 50;            // smoothMove steps per second
+const int STEP_MS        = 1000 / UPDATE_RATE_HZ;   // 20 ms
+
+// Per-joint limits. Every angle is clamped to these.
+// TODO: narrow the GRIPPER (joint 5) range so it can't crush itself!
+const float LIMIT_MIN[NUM_JOINTS] = {0, 0, 0, 0, 0, 0};
+const float LIMIT_MAX[NUM_JOINTS] = {180, 180, 180, 180, 180, 180};
+
+// ---------------- Hardware hooks (defined elsewhere) ----------------
+void hwWriteTicks(int channel, int ticks);   // set one PCA9685 channel
+void hwDelay(int ms);                        // wait
+
+// ---------------- State ----------------
+// Where each servo is right now (smoothMove starts from here).
+float currentAngle[NUM_JOINTS] = {90, 90, 90, 90, 90, 90};
+
+// ---------------- Small helper functions ----------------
+
+// Keep an angle inside the joint's allowed range.
+float clampAngle(int joint, float angle) {
+  if (angle < LIMIT_MIN[joint]) return LIMIT_MIN[joint];
+  if (angle > LIMIT_MAX[joint]) return LIMIT_MAX[joint];
+  return angle;
+}
+
+// Convert an angle (0-180) to a PCA9685 tick count (0-4095).
+int angleToTicks(float angle) {
+  float us = PULSE_MIN_US + (angle / 180.0f) * (PULSE_MAX_US - PULSE_MIN_US);
+  return (int)(us * 4096.0f * PWM_FREQ_HZ / 1000000.0f + 0.5f);
+}
+
+// Smoothstep easing: t goes 0..1, result goes 0..1 with soft start and end.
+float smoothstep(float t) {
+  return t * t * (3.0f - 2.0f * t);
+}
+
+// Send an angle to the servo immediately (no easing). Also remembers it.
+void writeAngle(int joint, float angle) {
+  angle = clampAngle(joint, angle);
+  hwWriteTicks(JOINT_CHANNEL[joint], angleToTicks(angle));
+  currentAngle[joint] = angle;
+}
+
+// THE reusable movement function.
+// Moves one joint from where it is now to targetAngle, taking durationMs,
+// with ease-in/ease-out, 50 updates per second, ending exactly on target.
+void smoothMove(int joint, float targetAngle, int durationMs) {
+  targetAngle = clampAngle(joint, targetAngle);
+  float startAngle = currentAngle[joint];
+
+  int steps = durationMs / STEP_MS;
+  if (steps < 1) steps = 1;
+
+  for (int i = 1; i <= steps; i++) {
+    float t = (float)i / steps;                       // progress 0..1
+    float angle = startAngle + (targetAngle - startAngle) * smoothstep(t);
+    writeAngle(joint, angle);
+    hwDelay(STEP_MS);
+  }
+  writeAngle(joint, targetAngle);                     // land exactly on target
+}
+
+// Put every servo at 90 degrees, one at a time, so they don't all jump.
+void gentleStartup() {
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    writeAngle(j, HOME_ANGLE);
+    hwDelay(STARTUP_DELAY_MS);
+  }
+}
+
+// Wiggle one joint: out to 110, pause, back to 90, pause.
+void wiggleJoint(int joint) {
+  smoothMove(joint, WIGGLE_ANGLE, MOVE_TIME_MS);
+  hwDelay(HOLD_OUT_MS);
+  smoothMove(joint, HOME_ANGLE, MOVE_TIME_MS);
+  hwDelay(HOLD_HOME_MS);
+}
