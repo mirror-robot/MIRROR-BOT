@@ -63,6 +63,32 @@ Checks run in this order, and a failed check changes no state:
 
 The first frame after boot is accepted whatever its seq.
 
+### Frame format, version 2 (adds a flags byte; used by `firmware/Follower_arm/arduino/follower_arm`)
+
+One UDP datagram = **18 bytes**, little-endian. Version 1 (17 bytes, above) is still accepted and means "move".
+
+| Offset | Size | Field | Notes |
+|---|---|---|---|
+| 0 | 1 | `version` | `0x02` |
+| 1 | 1 | `flags` | bit0 `ENABLE`, bit1 `HOME`. Bits 2 to 7 must be 0, otherwise the frame is dropped (`BadFlags`). |
+| 2 | 2 | `seq` | as version 1 |
+| 4 | 2 | `leader_time` | as version 1 |
+| 6 | 12 | `angles[6]` | six `uint16` centi-degrees, joint order 0..5 |
+
+What the follower does with an accepted frame:
+
+| ENABLE | HOME | Action |
+|---|---|---|
+| 1 | 0 | Move to the frame's angles (normal streaming) |
+| 0 | 0 | **Hold**: stay where it is, ignore the angles |
+| any | 1 | Go to the home pose, ignore the angles (HOME wins) |
+
+Checks run in this order: version, exact length for that version, flags (v2), every angle in range, then seq. Angles are range-checked even when HOLD or HOME makes them unused, so the sender must always fill valid angles. Example, seq 2, ENABLE, joint 0 = 110.00 deg, joints 1..5 = 70, 100, 80, 120, 60 deg:
+
+```
+02 01 02 00 0A 00 F8 2A 58 1B 10 27 40 1F E0 2E 70 17
+```
+
 ## 3. Other message types (not the live stream)
 
 - **JSON** for slow things: set limits, start calibration, debug. Several times larger and slower to parse; never on the live path. The existing serial JSON in `protocol.h` stays for bench testing.

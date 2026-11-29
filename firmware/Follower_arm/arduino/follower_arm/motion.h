@@ -4,6 +4,8 @@
 // (hwWriteTicks, hwDelay). The .ino provides the real ones.
 
 #pragma once
+#include <stddef.h>
+#include "wire_frame.h"            // message decoding (17-byte frame)
 
 // ---------------- Constants (change these at the top) ----------------
 const int NUM_JOINTS = 6;                 // base (0) ... gripper (5)
@@ -156,4 +158,71 @@ void wigglePair(int jointA, int jointB) {
 void wiggleTriple(int jointA, int jointB, int jointC) {
   int joints[3] = {jointA, jointB, jointC};
   wiggleGroup(joints, 3);
+}
+
+// ---------------- Messages (v4) ----------------
+static_assert(NUM_JOINTS == wire::NUM_JOINTS, "joint count must match the message format");
+
+const float FRAME_MIN_DEG = 0.0;          // any angle outside this range rejects the WHOLE message
+const float FRAME_MAX_DEG = 180.0;
+const int   MESSAGE_MOVE_MS = 800;        // how long to ease to a received pose (test only)
+
+// Short readable name for a decode result (for Serial printing).
+const char* statusName(wire::Status s) {
+  switch (s) {
+    case wire::Status::Ok:         return "OK";
+    case wire::Status::BadLength:  return "REJECTED: bad length";
+    case wire::Status::BadVersion: return "REJECTED: bad version";
+    case wire::Status::BadFlags:   return "REJECTED: bad flags";
+    case wire::Status::OutOfRange: return "REJECTED: angle out of range";
+    case wire::Status::StaleSeq:   return "REJECTED: stale (old or repeated) seq";
+  }
+  return "REJECTED: unknown";
+}
+
+// What handleMessage did with a message.
+enum class Action { None, Moved, Homed, Held };
+
+// Short readable name for an action (for Serial printing).
+const char* actionName(Action a) {
+  switch (a) {
+    case Action::Moved: return "moved to the angles";
+    case Action::Homed: return "went home (90)";
+    case Action::Held:  return "holding (ENABLE=0)";
+    case Action::None:  return "nothing moved";
+  }
+  return "";
+}
+
+// Decode one message, then act on its flags:
+//   HOME   -> move ALL joints to HOME_ANGLE
+//   ENABLE -> move ALL joints to the message angles
+//   neither-> hold: stay where we are
+// If the message is invalid nothing moves. Returns the decode result.
+// `action` (optional) reports what was done.
+wire::Status handleMessage(const uint8_t* buf, size_t len, wire::State& state,
+                           Action* action = nullptr) {
+  if (action) *action = Action::None;
+
+  wire::Frame frame;
+  wire::Status status = wire::decode(buf, len, FRAME_MIN_DEG, FRAME_MAX_DEG, state, frame);
+  if (status != wire::Status::Ok) return status;
+
+  int joints[NUM_JOINTS];
+  float targets[NUM_JOINTS];
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    joints[j] = j;
+    targets[j] = (frame.flags & wire::FLAG_HOME) ? HOME_ANGLE : frame.angles[j];
+  }
+
+  if (frame.flags & wire::FLAG_HOME) {
+    smoothMoveMulti(joints, targets, NUM_JOINTS, MESSAGE_MOVE_MS);
+    if (action) *action = Action::Homed;
+  } else if (frame.flags & wire::FLAG_ENABLE) {
+    smoothMoveMulti(joints, targets, NUM_JOINTS, MESSAGE_MOVE_MS);
+    if (action) *action = Action::Moved;
+  } else {
+    if (action) *action = Action::Held;
+  }
+  return status;
 }

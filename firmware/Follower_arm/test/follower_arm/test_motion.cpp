@@ -9,6 +9,7 @@
 #include <cmath>
 #include <vector>
 #include "../../arduino/follower_arm/motion.h"
+#include "../../arduino/follower_arm/dummy_messages.h"
 
 // ---------------- Fake hardware ----------------
 struct Write { int t_ms; int channel; int ticks; };
@@ -225,6 +226,126 @@ static void test_bad_inputs_are_safe() {
   for (size_t i = 0; i < g_log.size(); i++) CHECK(g_log[i].channel >= 0 && g_log[i].channel < NUM_JOINTS);
 }
 
+// ---------------- Message tests (v4) ----------------
+static void test_message_pose_moves_all_joints() {
+  wire::State st;
+  CHECK(handleMessage(MSG_POSE, sizeof(MSG_POSE), st) == wire::Status::Ok);
+  const float expect[6] = {110, 70, 100, 80, 120, 60};
+  for (int j = 0; j < 6; j++) CHECK(fabs(currentAngle[j] - expect[j]) < 0.01f);
+  CHECK(g_clock_ms == MESSAGE_MOVE_MS);              // all six moved together in one move
+  CHECK(g_log.size() == (size_t)(6 * (MESSAGE_MOVE_MS / STEP_MS + 1)));
+}
+
+static void test_message_good_sequence() {
+  wire::State st;
+  CHECK(handleMessage(MSG_HOME_V1, sizeof(MSG_HOME_V1), st) == wire::Status::Ok);   // legacy v1
+  CHECK(handleMessage(MSG_POSE, sizeof(MSG_POSE), st) == wire::Status::Ok);
+  CHECK(handleMessage(MSG_HOLD, sizeof(MSG_HOLD), st) == wire::Status::Ok);
+  CHECK(handleMessage(MSG_HOME_CMD, sizeof(MSG_HOME_CMD), st) == wire::Status::Ok);
+  for (int j = 0; j < 6; j++) CHECK(fabs(currentAngle[j] - 90.0f) < 0.01f);
+}
+
+static void test_message_v1_still_works() {
+  wire::State st;
+  Action a;
+  CHECK(handleMessage(MSG_HOME_V1, sizeof(MSG_HOME_V1), st, &a) == wire::Status::Ok);
+  CHECK(a == Action::Moved);                         // v1 means "move"
+}
+
+static void test_message_hold_does_not_move() {
+  wire::State st;
+  handleMessage(MSG_POSE, sizeof(MSG_POSE), st);     // arm now at the pose
+  g_log.clear();
+  Action a;
+  CHECK(handleMessage(MSG_HOLD, sizeof(MSG_HOLD), st, &a) == wire::Status::Ok);
+  CHECK(a == Action::Held);
+  CHECK(g_log.empty());                              // accepted, but nothing written
+  CHECK(fabs(currentAngle[0] - 110.0f) < 0.01f);     // still at the pose, not 60
+}
+
+static void test_message_home_flag_goes_home() {
+  wire::State st;
+  handleMessage(MSG_POSE, sizeof(MSG_POSE), st);
+  Action a;
+  CHECK(handleMessage(MSG_HOME_CMD, sizeof(MSG_HOME_CMD), st, &a) == wire::Status::Ok);
+  CHECK(a == Action::Homed);
+  for (int j = 0; j < 6; j++) CHECK(fabs(currentAngle[j] - HOME_ANGLE) < 0.01f);
+}
+
+static void test_message_home_beats_enable() {
+  wire::State st;
+  uint8_t m[18];
+  memcpy(m, MSG_POSE, 18);
+  m[1] = wire::FLAG_ENABLE | wire::FLAG_HOME;        // both flags, angles say 110/70/...
+  Action a;
+  CHECK(handleMessage(m, sizeof(m), st, &a) == wire::Status::Ok);
+  CHECK(a == Action::Homed);
+  for (int j = 0; j < 6; j++) CHECK(fabs(currentAngle[j] - HOME_ANGLE) < 0.01f);
+}
+
+static void test_message_bad_ones_do_not_move() {
+  wire::State st;
+  handleMessage(MSG_POSE, sizeof(MSG_POSE), st);     // accepted: seq 2
+  g_log.clear();
+  float before[6];
+  for (int j = 0; j < 6; j++) before[j] = currentAngle[j];
+
+  CHECK(handleMessage(MSG_STALE, sizeof(MSG_STALE), st)               == wire::Status::StaleSeq);
+  CHECK(handleMessage(MSG_OUT_OF_RANGE, sizeof(MSG_OUT_OF_RANGE), st) == wire::Status::OutOfRange);
+  CHECK(handleMessage(MSG_TOO_SHORT, sizeof(MSG_TOO_SHORT), st)       == wire::Status::BadLength);
+  CHECK(handleMessage(MSG_BAD_VERSION, sizeof(MSG_BAD_VERSION), st)   == wire::Status::BadVersion);
+  CHECK(handleMessage(MSG_BAD_FLAGS, sizeof(MSG_BAD_FLAGS), st)       == wire::Status::BadFlags);
+  CHECK(handleMessage(nullptr, 18, st)                                == wire::Status::BadLength);
+  CHECK(handleMessage(MSG_POSE, 0, st)                                == wire::Status::BadLength);
+
+  Action a;
+  handleMessage(MSG_BAD_FLAGS, sizeof(MSG_BAD_FLAGS), st, &a);
+  CHECK(a == Action::None);
+
+  CHECK(g_log.empty());                              // no PWM written for any bad message
+  for (int j = 0; j < 6; j++) CHECK(currentAngle[j] == before[j]);
+}
+
+static void test_message_length_depends_on_version() {
+  wire::State st;
+  uint8_t v1as18[18];
+  memcpy(v1as18, MSG_POSE, 18);
+  v1as18[0] = 1;                                     // says v1 but is 18 bytes
+  CHECK(handleMessage(v1as18, 18, st) == wire::Status::BadLength);
+  CHECK(handleMessage(MSG_HOME_V1, 18, st) == wire::Status::BadLength);   // v1 header, wrong size
+}
+
+static void test_message_rejected_does_not_advance_seq() {
+  wire::State st;
+  handleMessage(MSG_HOME_V1, sizeof(MSG_HOME_V1), st);            // seq 1
+  handleMessage(MSG_OUT_OF_RANGE, sizeof(MSG_OUT_OF_RANGE), st);  // seq 4, rejected
+  // seq 2 must still be accepted, because the rejected seq 4 changed nothing.
+  CHECK(handleMessage(MSG_POSE, sizeof(MSG_POSE), st) == wire::Status::Ok);
+}
+
+static void test_message_bytes_decode_correctly() {
+  wire::State st;
+  wire::Frame f;
+  CHECK(wire::decode(MSG_POSE, sizeof(MSG_POSE), 0, 180, st, f) == wire::Status::Ok);
+  CHECK(f.flags == wire::FLAG_ENABLE);
+  CHECK(f.seq == 2 && f.leaderTime == 10);
+  CHECK(fabs(f.angles[0] - 110.0f) < 0.001f && fabs(f.angles[5] - 60.0f) < 0.001f);
+}
+
+static void test_message_encode_roundtrip() {
+  const uint16_t centi[6] = {0, 4500, 9000, 12345, 17999, 18000};
+  uint8_t buf[18];
+  CHECK(wire::encodeV2(65535, 777, wire::FLAG_ENABLE, centi, buf) == 18);
+  wire::State st;
+  wire::Frame f;
+  CHECK(wire::decode(buf, 18, 0, 180, st, f) == wire::Status::Ok);
+  CHECK(f.seq == 65535 && f.leaderTime == 777);
+  for (int j = 0; j < 6; j++) CHECK(fabs(f.angles[j] - centi[j] / 100.0f) < 0.001f);
+  uint8_t next[18];                                  // seq wraps: 0 is newer than 65535
+  wire::encodeV2(0, 778, wire::FLAG_ENABLE, centi, next);
+  CHECK(wire::decode(next, 18, 0, 180, st, f) == wire::Status::Ok);
+}
+
 // ---------------- Simulation dump ----------------
 static void writeCsv(const char* path) {
   resetSim();
@@ -267,6 +388,18 @@ int main(int argc, char** argv) {
   run("triple full cycle",             test_triple_full_cycle);
 
   run("bad inputs are safe",           test_bad_inputs_are_safe);
+
+  run("message: pose moves 6 joints",  test_message_pose_moves_all_joints);
+  run("message: good sequence",        test_message_good_sequence);
+  run("message: v1 still works",       test_message_v1_still_works);
+  run("message: HOLD does not move",   test_message_hold_does_not_move);
+  run("message: HOME flag goes home",  test_message_home_flag_goes_home);
+  run("message: HOME beats ENABLE",    test_message_home_beats_enable);
+  run("message: bad ones don't move",  test_message_bad_ones_do_not_move);
+  run("message: length per version",   test_message_length_depends_on_version);
+  run("message: reject keeps seq",     test_message_rejected_does_not_advance_seq);
+  run("message: bytes decode",         test_message_bytes_decode_correctly);
+  run("message: encode round trip",    test_message_encode_roundtrip);
 
   printf("\n%d checks, %d failed\n", g_checks, g_fails);
   return g_fails ? 1 : 0;
