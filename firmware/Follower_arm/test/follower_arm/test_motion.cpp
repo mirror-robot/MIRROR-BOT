@@ -149,11 +149,45 @@ static void test_full_cycle_order() {
   for (int j = 0; j < NUM_JOINTS; j++) CHECK(currentAngle[j] == HOME_ANGLE);
 }
 
+static void test_pair_moves_together() {
+  smoothMovePair(0, 110, 1, 110, 600);
+  CHECK(currentAngle[0] == 110.0f && currentAngle[1] == 110.0f);
+  CHECK(g_clock_ms == 600);                          // a pair takes the SAME time as one joint
+  CHECK(g_log.size() == 62);                         // 31 writes x 2 joints
+  // Each step writes channel 0 then channel 1 at the same timestamp.
+  for (size_t i = 0; i + 1 < g_log.size(); i += 2) {
+    CHECK(g_log[i].channel == 0 && g_log[i + 1].channel == 1);
+    CHECK(g_log[i].t_ms == g_log[i + 1].t_ms);
+    CHECK(g_log[i].ticks == g_log[i + 1].ticks);     // same start/target -> identical motion
+  }
+}
+
+static void test_pair_different_targets() {
+  currentAngle[2] = 90; currentAngle[3] = 120;
+  smoothMovePair(2, 110, 3, 90, 600);                // one up, one down
+  CHECK(currentAngle[2] == 110.0f && currentAngle[3] == 90.0f);
+  CHECK(g_clock_ms == 600);                          // both finish together
+}
+
+static void test_pair_leaves_others_alone() {
+  wigglePair(2, 3);
+  for (size_t i = 0; i < g_log.size(); i++)
+    CHECK(g_log[i].channel == 2 || g_log[i].channel == 3);
+  CHECK(g_clock_ms == 600 + 300 + 600 + 500);
+  CHECK(currentAngle[2] == HOME_ANGLE && currentAngle[3] == HOME_ANGLE);
+}
+
+static void test_pair_full_cycle() {
+  wigglePair(0, 1); wigglePair(2, 3); wigglePair(4, 5);
+  CHECK(g_clock_ms == 3 * 2000);                     // 6 s per cycle (was 12 s one-by-one)
+  for (int j = 0; j < NUM_JOINTS; j++) CHECK(currentAngle[j] == HOME_ANGLE);
+}
+
 // ---------------- Simulation dump ----------------
 static void writeCsv(const char* path) {
   resetSim();
   gentleStartup();
-  for (int j = 0; j < NUM_JOINTS; j++) wiggleJoint(j);
+  wigglePair(0, 1); wigglePair(2, 3); wigglePair(4, 5);
   FILE* f = fopen(path, "w");
   if (!f) { printf("cannot open %s\n", path); return; }
   fprintf(f, "t_ms,channel,ticks\n");
@@ -179,6 +213,11 @@ int main(int argc, char** argv) {
   run("startup one by one",            test_startup);
   run("wiggle one joint",              test_wiggle_one_joint);
   run("full cycle order + timing",     test_full_cycle_order);
+
+  run("pair moves together",           test_pair_moves_together);
+  run("pair different targets",        test_pair_different_targets);
+  run("pair leaves others alone",      test_pair_leaves_others_alone);
+  run("pair full cycle",               test_pair_full_cycle);
 
   printf("\n%d checks, %d failed\n", g_checks, g_fails);
   return g_fails ? 1 : 0;

@@ -64,23 +64,41 @@ void writeAngle(int joint, float angle) {
   currentAngle[joint] = angle;
 }
 
-// THE reusable movement function.
-// Moves one joint from where it is now to targetAngle, taking durationMs,
-// with ease-in/ease-out, 50 updates per second, ending exactly on target.
-void smoothMove(int joint, float targetAngle, int durationMs) {
-  targetAngle = clampAngle(joint, targetAngle);
-  float startAngle = currentAngle[joint];
+// THE reusable movement function (any number of joints at the same time).
+// Moves joints[0..count-1] together, each from where it is now to its own
+// targets[k], all taking durationMs. Ease-in/ease-out, 50 updates per second,
+// every joint lands exactly on its target at the same moment.
+void smoothMoveMulti(const int* joints, const float* targets, int count, int durationMs) {
+  float startAngle[NUM_JOINTS];
+  float endAngle[NUM_JOINTS];
+  for (int k = 0; k < count; k++) {
+    startAngle[k] = currentAngle[joints[k]];
+    endAngle[k]   = clampAngle(joints[k], targets[k]);
+  }
 
   int steps = durationMs / STEP_MS;
   if (steps < 1) steps = 1;
 
   for (int i = 1; i <= steps; i++) {
-    float t = (float)i / steps;                       // progress 0..1
-    float angle = startAngle + (targetAngle - startAngle) * smoothstep(t);
-    writeAngle(joint, angle);
+    float eased = smoothstep((float)i / steps);       // same progress for all joints
+    for (int k = 0; k < count; k++) {
+      writeAngle(joints[k], startAngle[k] + (endAngle[k] - startAngle[k]) * eased);
+    }
     hwDelay(STEP_MS);
   }
-  writeAngle(joint, targetAngle);                     // land exactly on target
+  for (int k = 0; k < count; k++) writeAngle(joints[k], endAngle[k]);  // land exactly
+}
+
+// One joint: same as before (v1). Just calls the multi-joint version.
+void smoothMove(int joint, float targetAngle, int durationMs) {
+  smoothMoveMulti(&joint, &targetAngle, 1, durationMs);
+}
+
+// Two joints at the same time.
+void smoothMovePair(int jointA, float targetA, int jointB, float targetB, int durationMs) {
+  int joints[2] = {jointA, jointB};
+  float targets[2] = {targetA, targetB};
+  smoothMoveMulti(joints, targets, 2, durationMs);
 }
 
 // Put every servo at 90 degrees, one at a time, so they don't all jump.
@@ -96,5 +114,13 @@ void wiggleJoint(int joint) {
   smoothMove(joint, WIGGLE_ANGLE, MOVE_TIME_MS);
   hwDelay(HOLD_OUT_MS);
   smoothMove(joint, HOME_ANGLE, MOVE_TIME_MS);
+  hwDelay(HOLD_HOME_MS);
+}
+
+// Wiggle two joints together: both out to 110, pause, both back to 90, pause.
+void wigglePair(int jointA, int jointB) {
+  smoothMovePair(jointA, WIGGLE_ANGLE, jointB, WIGGLE_ANGLE, MOVE_TIME_MS);
+  hwDelay(HOLD_OUT_MS);
+  smoothMovePair(jointA, HOME_ANGLE, jointB, HOME_ANGLE, MOVE_TIME_MS);
   hwDelay(HOLD_HOME_MS);
 }
