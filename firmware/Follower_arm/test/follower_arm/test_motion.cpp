@@ -183,11 +183,53 @@ static void test_pair_full_cycle() {
   for (int j = 0; j < NUM_JOINTS; j++) CHECK(currentAngle[j] == HOME_ANGLE);
 }
 
+static void test_triple_moves_together() {
+  smoothMoveTriple(0, 110, 1, 110, 2, 110, 600);
+  CHECK(g_clock_ms == 600);                          // same time as one joint
+  CHECK(g_log.size() == 93);                         // 31 writes x 3 joints
+  for (size_t i = 0; i + 2 < g_log.size(); i += 3) {
+    CHECK(g_log[i].channel == 0 && g_log[i + 1].channel == 1 && g_log[i + 2].channel == 2);
+    CHECK(g_log[i].t_ms == g_log[i + 1].t_ms && g_log[i].t_ms == g_log[i + 2].t_ms);
+  }
+  for (int j = 0; j < 3; j++) CHECK(currentAngle[j] == 110.0f);
+}
+
+static void test_triple_different_targets() {
+  currentAngle[3] = 100; currentAngle[4] = 90; currentAngle[5] = 120;
+  smoothMoveTriple(3, 110, 4, 90, 5, 60, 600);       // up, hold, down
+  CHECK(currentAngle[3] == 110.0f && currentAngle[4] == 90.0f && currentAngle[5] == 60.0f);
+  CHECK(g_clock_ms == 600);
+}
+
+static void test_triple_leaves_others_alone() {
+  wiggleTriple(3, 4, 5);
+  for (size_t i = 0; i < g_log.size(); i++) CHECK(g_log[i].channel >= 3);
+  CHECK(g_clock_ms == 2000);
+  for (int j = 3; j < 6; j++) CHECK(currentAngle[j] == HOME_ANGLE);
+  for (int j = 0; j < 3; j++) CHECK(currentAngle[j] == HOME_ANGLE);   // untouched
+}
+
+static void test_triple_full_cycle() {
+  wiggleTriple(0, 1, 2); wiggleTriple(3, 4, 5);
+  CHECK(g_clock_ms == 2 * 2000);                     // 4 s per cycle
+  for (int j = 0; j < NUM_JOINTS; j++) CHECK(currentAngle[j] == HOME_ANGLE);
+}
+
+static void test_bad_inputs_are_safe() {
+  smoothMove(7, 110, 600);                           // joint does not exist
+  smoothMove(-1, 110, 600);
+  CHECK(g_log.empty() && g_clock_ms == 0);           // nothing written, no crash
+  int many[8] = {0, 1, 2, 3, 4, 5, 0, 1};
+  float tg[8] = {110, 110, 110, 110, 110, 110, 110, 110};
+  smoothMoveMulti(many, tg, 8, 200);                 // count too big is capped at 6
+  for (size_t i = 0; i < g_log.size(); i++) CHECK(g_log[i].channel >= 0 && g_log[i].channel < NUM_JOINTS);
+}
+
 // ---------------- Simulation dump ----------------
 static void writeCsv(const char* path) {
   resetSim();
   gentleStartup();
-  wigglePair(0, 1); wigglePair(2, 3); wigglePair(4, 5);
+  wiggleTriple(0, 1, 2); wiggleTriple(3, 4, 5);
   FILE* f = fopen(path, "w");
   if (!f) { printf("cannot open %s\n", path); return; }
   fprintf(f, "t_ms,channel,ticks\n");
@@ -218,6 +260,13 @@ int main(int argc, char** argv) {
   run("pair different targets",        test_pair_different_targets);
   run("pair leaves others alone",      test_pair_leaves_others_alone);
   run("pair full cycle",               test_pair_full_cycle);
+
+  run("triple moves together",         test_triple_moves_together);
+  run("triple different targets",      test_triple_different_targets);
+  run("triple leaves others alone",    test_triple_leaves_others_alone);
+  run("triple full cycle",             test_triple_full_cycle);
+
+  run("bad inputs are safe",           test_bad_inputs_are_safe);
 
   printf("\n%d checks, %d failed\n", g_checks, g_fails);
   return g_fails ? 1 : 0;

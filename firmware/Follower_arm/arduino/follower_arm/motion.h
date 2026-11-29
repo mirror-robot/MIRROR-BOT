@@ -59,6 +59,7 @@ float smoothstep(float t) {
 
 // Send an angle to the servo immediately (no easing). Also remembers it.
 void writeAngle(int joint, float angle) {
+  if (joint < 0 || joint >= NUM_JOINTS) return;       // ignore bad joint numbers
   angle = clampAngle(joint, angle);
   hwWriteTicks(JOINT_CHANNEL[joint], angleToTicks(angle));
   currentAngle[joint] = angle;
@@ -69,6 +70,11 @@ void writeAngle(int joint, float angle) {
 // targets[k], all taking durationMs. Ease-in/ease-out, 50 updates per second,
 // every joint lands exactly on its target at the same moment.
 void smoothMoveMulti(const int* joints, const float* targets, int count, int durationMs) {
+  if (count > NUM_JOINTS) count = NUM_JOINTS;         // never overflow the arrays
+  for (int k = 0; k < count; k++) {
+    if (joints[k] < 0 || joints[k] >= NUM_JOINTS) return;   // bad joint: do nothing
+  }
+
   float startAngle[NUM_JOINTS];
   float endAngle[NUM_JOINTS];
   for (int k = 0; k < count; k++) {
@@ -117,10 +123,37 @@ void wiggleJoint(int joint) {
   hwDelay(HOLD_HOME_MS);
 }
 
-// Wiggle two joints together: both out to 110, pause, both back to 90, pause.
-void wigglePair(int jointA, int jointB) {
-  smoothMovePair(jointA, WIGGLE_ANGLE, jointB, WIGGLE_ANGLE, MOVE_TIME_MS);
+// Three joints at the same time.
+void smoothMoveTriple(int jointA, float targetA, int jointB, float targetB,
+                      int jointC, float targetC, int durationMs) {
+  int joints[3] = {jointA, jointB, jointC};
+  float targets[3] = {targetA, targetB, targetC};
+  smoothMoveMulti(joints, targets, 3, durationMs);
+}
+
+// Wiggle a group of joints together: all out to 110, pause, all back to 90, pause.
+void wiggleGroup(const int* joints, int count) {
+  if (count > NUM_JOINTS) count = NUM_JOINTS;
+  float out[NUM_JOINTS];
+  float home[NUM_JOINTS];
+  for (int k = 0; k < count; k++) {
+    out[k] = WIGGLE_ANGLE;
+    home[k] = HOME_ANGLE;
+  }
+  smoothMoveMulti(joints, out, count, MOVE_TIME_MS);
   hwDelay(HOLD_OUT_MS);
-  smoothMovePair(jointA, HOME_ANGLE, jointB, HOME_ANGLE, MOVE_TIME_MS);
+  smoothMoveMulti(joints, home, count, MOVE_TIME_MS);
   hwDelay(HOLD_HOME_MS);
+}
+
+// Wiggle two joints together.
+void wigglePair(int jointA, int jointB) {
+  int joints[2] = {jointA, jointB};
+  wiggleGroup(joints, 2);
+}
+
+// Wiggle three joints together.
+void wiggleTriple(int jointA, int jointB, int jointC) {
+  int joints[3] = {jointA, jointB, jointC};
+  wiggleGroup(joints, 3);
 }

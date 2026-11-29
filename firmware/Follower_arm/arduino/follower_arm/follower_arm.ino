@@ -1,4 +1,4 @@
-// Follower Arm - current version: v2 (wiggle joints in pairs: 0+1, 2+3, 4+5).
+// Follower Arm - current version: v3 (wiggle joints three at a time: 0+1+2, then 3+4+5).
 // Same file for every version; the version is tracked by git pushes.
 // ESP32 + PCA9685 (I2C) + 6 servos on channels 0..5.
 // No input of any kind: everything is hardcoded.
@@ -35,18 +35,19 @@ void setup() {
   gentleStartup();
 }
 
-// Move two joints together and report it on Serial.
-void wigglePairAndPrint(int jointA, int jointB) {
+// Move three joints together and report it on Serial.
+void wiggleTripleAndPrint(int jointA, int jointB, int jointC) {
   Serial.print("joints ");
   Serial.print(jointA);
   Serial.print(" + ");
-  Serial.println(jointB);
-  wigglePair(jointA, jointB);
+  Serial.print(jointB);
+  Serial.print(" + ");
+  Serial.println(jointC);
+  wiggleTriple(jointA, jointB, jointC);
 }
 
 void loop() {
-  wigglePairAndPrint(0, 1);
-  wigglePairAndPrint(2, 3);
-  wigglePairAndPrint(4, 5);
+  wiggleTripleAndPrint(0, 1, 2);
+  wiggleTripleAndPrint(3, 4, 5);
   Serial.println("--- cycle done ---");
 }
