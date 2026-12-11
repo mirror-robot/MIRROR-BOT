@@ -314,7 +314,11 @@ class Ears:
             from faster_whisper import WhisperModel
 
             print("Loading the speech model (first run downloads it)...")
-            model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
+            try:                                    # cached copy first: no network needed
+                model = WhisperModel(self.model_name, device="cpu", compute_type="int8",
+                                     local_files_only=True)
+            except Exception:
+                model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
             hint = "Robot commands: " + ", ".join(p for _, ps in COMMANDS for p in ps) + "."
             rate, block = 16000, 1600               # 0.1 s blocks
             noise = [0.005] * 20
@@ -480,7 +484,7 @@ def main():
                 if line.startswith((b"RX", b"rejected")):
                     received = line.decode(errors="replace").strip()
                 elif line.strip():
-                    print("ESP32:", line.decode(errors="replace").strip())
+                    print("ESP32:", line.decode("ascii", errors="replace").strip().encode("ascii", "replace").decode())
             if lines and received.startswith("no ESP32"):
                 received = "connected, waiting"
 

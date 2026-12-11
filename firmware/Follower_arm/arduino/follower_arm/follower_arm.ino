@@ -11,13 +11,23 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <Adafruit_PWMServoDriver.h>
+
+// Arm calibration: added to every angle before it reaches the servo (degrees).
+float OFFSET_BASE     = 60.0;
+float OFFSET_SHOULDER = -45.0;
+float OFFSET_ELBOW    = -70.0;
+float OFFSET_WRIST_P  = -30.0;
+float OFFSET_WRIST_R  = 0.0;
+float OFFSET_GRIPPER  = 0.0;
+#define JOINT_OFFSETS {OFFSET_BASE, OFFSET_SHOULDER, OFFSET_ELBOW, OFFSET_WRIST_P, OFFSET_WRIST_R, OFFSET_GRIPPER}
+
 #include "motion.h"
 #include "dummy_messages.h"
 
 // ---------------- Settings (change these) ----------------
-#define LINK_MODE 3                       // 0 = dummy, 1 = UDP, 2 = ESP-NOW from leader, 3 = USB from laptop
+#define LINK_MODE 3                      // 0 = dummy, 1 = UDP, 2 = ESP-NOW from leader, 3 = USB from laptop
 const uint8_t ESPNOW_CHANNEL = 1;         // must match the leader
-#define SERVOS_CONNECTED 0                // 0 = bare ESP32 test, 1 = PCA9685 and servos wired
+#define SERVOS_CONNECTED 1                // 0 = bare ESP32 test, 1 = PCA9685 and servos wired
 const int PRINT_RX_EVERY_MS = 200;        // how often to show a received message
 
 const char* WIFI_SSID     = "WE 2026";       // TODO: your Wi-Fi (same network as the Pi)
@@ -198,6 +208,12 @@ void runTyped(const char* text) {
   for (int j = 0; j < NUM_JOINTS; j++) {
     Serial.print(" ");
     Serial.print(streamTarget[j], 0);
+  }
+  Serial.print("  | at servo (with offsets):");
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    float s = streamTarget[j] + JOINT_OFFSET[j];
+    Serial.print(" ");
+    Serial.print(s < 0 ? 0 : (s > 180 ? 180 : s), 0);
   }
   Serial.println();
 }

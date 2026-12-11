@@ -31,6 +31,13 @@ const int STEP_MS        = 1000 / UPDATE_RATE_HZ;   // 20 ms
 const float LIMIT_MIN[NUM_JOINTS] = {0, 0, 0, 0, 0, 0};
 const float LIMIT_MAX[NUM_JOINTS] = {180, 180, 180, 180, 180, 180};
 
+// Per-joint calibration: degrees added to every angle on its way to the servo.
+// The .ino may define JOINT_OFFSETS before including this file; default is none.
+#ifndef JOINT_OFFSETS
+#define JOINT_OFFSETS {0, 0, 0, 0, 0, 0}
+#endif
+const float JOINT_OFFSET[NUM_JOINTS] = JOINT_OFFSETS;
+
 // ---------------- Hardware hooks (defined elsewhere) ----------------
 void hwWriteTicks(int channel, int ticks);   // set one PCA9685 channel
 void hwDelay(int ms);                        // wait
@@ -63,7 +70,10 @@ float smoothstep(float t) {
 void writeAngle(int joint, float angle) {
   if (joint < 0 || joint >= NUM_JOINTS) return;       // ignore bad joint numbers
   angle = clampAngle(joint, angle);
-  hwWriteTicks(JOINT_CHANNEL[joint], angleToTicks(angle));
+  float servoAngle = angle + JOINT_OFFSET[joint];     // calibration, then keep in servo range
+  if (servoAngle < 0) servoAngle = 0;
+  if (servoAngle > 180) servoAngle = 180;
+  hwWriteTicks(JOINT_CHANNEL[joint], angleToTicks(servoAngle));
   currentAngle[joint] = angle;
 }
 

@@ -52,6 +52,8 @@ void setup() {
     Serial.println("could not add peer");
     while (true) delay(1000);
   }
+  Serial.print("Leader MAC: ");
+  Serial.println(WiFi.macAddress());
   Serial.println("Leader sending fake frames");
 }
 
