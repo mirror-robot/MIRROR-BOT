@@ -1,0 +1,5 @@
+hand_landmarker.task
+hand_landmarker.part
+__pycache__/
+voices/
+board_calibration.json

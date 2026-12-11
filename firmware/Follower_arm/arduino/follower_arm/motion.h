@@ -226,3 +226,58 @@ wire::Status handleMessage(const uint8_t* buf, size_t len, wire::State& state,
   }
   return status;
 }
+
+// ---------------- Live stream (v5) ----------------
+// For live messages we do NOT use the blocking smoothMove: each new frame only
+// sets a TARGET, and streamStep() (called every STREAM_STEP_MS) walks the servos
+// toward the target at a limited speed. Newest frame wins; nothing blocks.
+
+const int   STREAM_STEP_MS        = 10;     // how often streamStep() runs
+const float STREAM_MAX_SPEED_DPS  = 300.0;  // speed limit in degrees/second (safety, tune it)
+const int   FRAME_TIMEOUT_MS      = 200;    // no valid frame for this long -> hold position
+
+// Where each joint is heading.
+float streamTarget[NUM_JOINTS] = {90, 90, 90, 90, 90, 90};
+
+// Stop: make the target equal to where the servos are now.
+void streamHold() {
+  for (int j = 0; j < NUM_JOINTS; j++) streamTarget[j] = currentAngle[j];
+}
+
+// Move every joint one small step toward its target (limited by the speed limit).
+void streamStep(int dtMs) {
+  float maxStep = STREAM_MAX_SPEED_DPS * dtMs / 1000.0f;
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    float diff = streamTarget[j] - currentAngle[j];
+    if (diff == 0.0f) continue;                                // already there: no write
+    if (diff > maxStep)       writeAngle(j, currentAngle[j] + maxStep);
+    else if (diff < -maxStep) writeAngle(j, currentAngle[j] - maxStep);
+    else                      writeAngle(j, streamTarget[j]);  // close enough: land exactly
+  }
+}
+
+// Decode one live message and update the targets (never blocks, never moves directly).
+//   HOME flag   -> target = HOME_ANGLE
+//   ENABLE flag -> target = the message angles
+//   neither     -> hold where we are
+// Invalid message: targets unchanged. `action` (optional) reports what happened.
+wire::Status handleStreamMessage(const uint8_t* buf, size_t len, wire::State& state,
+                                 Action* action = nullptr) {
+  if (action) *action = Action::None;
+
+  wire::Frame frame;
+  wire::Status status = wire::decode(buf, len, FRAME_MIN_DEG, FRAME_MAX_DEG, state, frame);
+  if (status != wire::Status::Ok) return status;
+
+  if (frame.flags & wire::FLAG_HOME) {
+    for (int j = 0; j < NUM_JOINTS; j++) streamTarget[j] = clampAngle(j, HOME_ANGLE);
+    if (action) *action = Action::Homed;
+  } else if (frame.flags & wire::FLAG_ENABLE) {
+    for (int j = 0; j < NUM_JOINTS; j++) streamTarget[j] = clampAngle(j, frame.angles[j]);
+    if (action) *action = Action::Moved;
+  } else {
+    streamHold();
+    if (action) *action = Action::Held;
+  }
+  return status;
+}

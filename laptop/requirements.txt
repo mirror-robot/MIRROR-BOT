@@ -1,0 +1,7 @@
+opencv-contrib-python
+mediapipe
+numpy
+pyserial
+faster-whisper
+sounddevice
+piper-tts

@@ -22,7 +22,7 @@ void hwDelay(int ms) { g_clock_ms += ms; }
 static void resetSim() {
   g_log.clear();
   g_clock_ms = 0;
-  for (int j = 0; j < NUM_JOINTS; j++) currentAngle[j] = HOME_ANGLE;
+  for (int j = 0; j < NUM_JOINTS; j++) { currentAngle[j] = HOME_ANGLE; streamTarget[j] = HOME_ANGLE; }
 }
 
 // ---------------- Tiny test framework ----------------
@@ -346,6 +346,83 @@ static void test_message_encode_roundtrip() {
   CHECK(wire::decode(next, 18, 0, 180, st, f) == wire::Status::Ok);
 }
 
+// ---------------- Live stream tests (v5) ----------------
+static void test_stream_message_sets_target_only() {
+  wire::State st;
+  Action a;
+  CHECK(handleStreamMessage(MSG_POSE, sizeof(MSG_POSE), st, &a) == wire::Status::Ok);
+  CHECK(a == Action::Moved);
+  CHECK(g_log.empty() && g_clock_ms == 0);           // no write, no waiting: only the target changed
+  CHECK(streamTarget[0] == 110.0f && streamTarget[5] == 60.0f);
+  CHECK(currentAngle[0] == 90.0f);                   // servo has not moved yet
+}
+
+static void test_stream_step_limits_speed() {
+  wire::State st;
+  handleStreamMessage(MSG_POSE, sizeof(MSG_POSE), st);    // joint 0 wants 110 (+20)
+  streamStep(STREAM_STEP_MS);
+  float maxStep = STREAM_MAX_SPEED_DPS * STREAM_STEP_MS / 1000.0f;
+  CHECK(fabs(currentAngle[0] - (90.0f + maxStep)) < 0.001f);   // moved only one step
+  CHECK(currentAngle[1] < 90.0f && currentAngle[1] > 90.0f - maxStep - 0.001f);  // joint 1 goes down
+}
+
+static void test_stream_reaches_target_exactly() {
+  wire::State st;
+  handleStreamMessage(MSG_POSE, sizeof(MSG_POSE), st);
+  for (int i = 0; i < 100; i++) streamStep(STREAM_STEP_MS);
+  const float expect[6] = {110, 70, 100, 80, 120, 60};
+  for (int j = 0; j < 6; j++) CHECK(currentAngle[j] == expect[j]);
+  size_t writes = g_log.size();
+  streamStep(STREAM_STEP_MS);
+  CHECK(g_log.size() == writes);                     // at target: no more PWM writes
+}
+
+static void test_stream_newest_frame_wins() {
+  wire::State st;
+  uint16_t a1[6] = {5000, 5000, 5000, 5000, 5000, 5000};
+  uint16_t a2[6] = {13000, 13000, 13000, 13000, 13000, 13000};
+  uint8_t f1[18], f2[18];
+  wire::encodeV2(10, 0, wire::FLAG_ENABLE, a1, f1);
+  wire::encodeV2(11, 0, wire::FLAG_ENABLE, a2, f2);
+  handleStreamMessage(f1, 18, st);
+  handleStreamMessage(f2, 18, st);                   // two frames before any step
+  CHECK(streamTarget[0] == 130.0f);                  // only the newest counts
+  handleStreamMessage(f1, 18, st);                   // an older seq arrives late
+  CHECK(streamTarget[0] == 130.0f);                  // ignored
+}
+
+static void test_stream_hold_and_home() {
+  wire::State st;
+  handleStreamMessage(MSG_POSE, sizeof(MSG_POSE), st);
+  for (int i = 0; i < 100; i++) streamStep(STREAM_STEP_MS);   // arm at the pose
+  Action a;
+  handleStreamMessage(MSG_HOLD, sizeof(MSG_HOLD), st, &a);
+  CHECK(a == Action::Held);
+  CHECK(streamTarget[0] == 110.0f);                  // hold = stay at the pose, not 60
+  handleStreamMessage(MSG_HOME_CMD, sizeof(MSG_HOME_CMD), st, &a);
+  CHECK(a == Action::Homed);
+  for (int i = 0; i < 100; i++) streamStep(STREAM_STEP_MS);
+  for (int j = 0; j < 6; j++) CHECK(currentAngle[j] == HOME_ANGLE);
+}
+
+static void test_stream_bad_message_changes_nothing() {
+  wire::State st;
+  handleStreamMessage(MSG_POSE, sizeof(MSG_POSE), st);
+  float before[6];
+  for (int j = 0; j < 6; j++) before[j] = streamTarget[j];
+  CHECK(handleStreamMessage(MSG_OUT_OF_RANGE, sizeof(MSG_OUT_OF_RANGE), st) == wire::Status::OutOfRange);
+  CHECK(handleStreamMessage(MSG_BAD_FLAGS, sizeof(MSG_BAD_FLAGS), st)       == wire::Status::BadFlags);
+  CHECK(handleStreamMessage(MSG_TOO_SHORT, sizeof(MSG_TOO_SHORT), st)       == wire::Status::BadLength);
+  CHECK(handleStreamMessage(MSG_STALE, sizeof(MSG_STALE), st)               == wire::Status::StaleSeq);
+  for (int j = 0; j < 6; j++) CHECK(streamTarget[j] == before[j]);
+}
+
+static void test_stream_watchdog_helper() {
+  CHECK(!wire::frameExpired(1000, 900, FRAME_TIMEOUT_MS));    // 100 ms: fine
+  CHECK(wire::frameExpired(1300, 1000, FRAME_TIMEOUT_MS));    // 300 ms: expired
+  CHECK(!wire::frameExpired(50, 4294967000u, FRAME_TIMEOUT_MS));  // millis() wrap-around is safe
+}
+
 // ---------------- Simulation dump ----------------
 static void writeCsv(const char* path) {
   resetSim();
@@ -400,6 +477,14 @@ int main(int argc, char** argv) {
   run("message: reject keeps seq",     test_message_rejected_does_not_advance_seq);
   run("message: bytes decode",         test_message_bytes_decode_correctly);
   run("message: encode round trip",    test_message_encode_roundtrip);
+
+  run("stream: sets target only",      test_stream_message_sets_target_only);
+  run("stream: speed limit",           test_stream_step_limits_speed);
+  run("stream: reaches target",        test_stream_reaches_target_exactly);
+  run("stream: newest frame wins",     test_stream_newest_frame_wins);
+  run("stream: hold and home",         test_stream_hold_and_home);
+  run("stream: bad msg changes nothing", test_stream_bad_message_changes_nothing);
+  run("stream: watchdog helper",       test_stream_watchdog_helper);
 
   printf("\n%d checks, %d failed\n", g_checks, g_fails);
   return g_fails ? 1 : 0;
