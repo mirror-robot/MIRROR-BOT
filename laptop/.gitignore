@@ -3,3 +3,10 @@ hand_landmarker.part
 __pycache__/
 voices/
 board_calibration.json
+xo_arm_calibration.json
+can_calibration.json
+efficientdet_lite0.tflite
+efficientdet_lite0.part
+
+pick_calibration.json
+__pycache__/

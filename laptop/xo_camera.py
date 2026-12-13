@@ -62,6 +62,28 @@ def read_cells(cv2, np, flat):
     return board
 
 
+def read_cells_pieces(cv2, np, flat):
+    """9-character board for physical pieces on a coloured board: BLACK rings are O,
+    WHITE crosses are X, the bare board (red) is empty."""
+    hsv = cv2.cvtColor(flat, cv2.COLOR_BGR2HSV)
+    sat, val = hsv[..., 1], hsv[..., 2]
+    dark = val < 70
+    white = (sat < 70) & (val > 150)
+    margin = int(CELL * 0.12)
+    board = ""
+    for row in range(3):
+        for col in range(3):
+            window = (slice(row * CELL + margin, (row + 1) * CELL - margin),
+                      slice(col * CELL + margin, (col + 1) * CELL - margin))
+            if dark[window].mean() > 0.10:
+                board += "O"
+            elif white[window].mean() > 0.06:
+                board += "X"
+            else:
+                board += " "
+    return board
+
+
 def legal(board):
     x, o = board.count(HUMAN), board.count(BOT)
     return x == o or x == o + 1

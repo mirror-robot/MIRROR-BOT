@@ -7,9 +7,16 @@
 Keys (click the video window first):
     v talk to it    f follow hand   SPACE stop   h home   w wave   d dance
     m mute the chatter              q quit
+    g hold the can (same as saying "hold the can")
+    t teach: gripper is on the can (use follow), press T. Do it for 3+ can positions
+    x forget what it was taught
+
+Say "hold the can" and the arm reaches for the can it sees and closes on it.
+"release" or "let go" opens the gripper again.
 """
 import argparse
 import difflib
+import json
 import math
 import os
 import queue
@@ -22,9 +29,13 @@ import time
 import urllib.request
 from pathlib import Path
 
-# Rest position: everything folded. Must match FOLDED_POSE in follower_arm.ino.
+# Rest position: the L shape (every joint 90 before the follower's offsets).
+# Must match FOLDED_POSE in follower_arm.ino.
 # Order: base, shoulder, elbow, wrist, wrist roll, gripper.
-HOME = [90, 45, 170, 170, 90, 60]
+HOME = [90, 90, 90, 90, 90, 60]
+
+CAN_OPEN = 120      # gripper angle: open wide enough for the can. TUNE on the real arm.
+CAN_CLOSED = 70     # gripper angle on the can: tight, but not stalling the servo. TUNE.
 
 MODEL_PATH = Path(__file__).parent / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -56,6 +67,9 @@ GESTURES = {
 # (command, phrases that trigger it). Checked in order, so "stop" always wins.
 COMMANDS = [
     ("stop", ["stop", "halt", "freeze", "emergency"]),
+    ("hold_can", ["hold the can", "hold can", "grab the can", "grab can", "pick up the can",
+                  "pick up can", "get the can", "take the can", "hold the bottle",
+                  "grab the bottle", "hold the cup", "grab the cup"]),
     ("follow", ["follow", "follow me", "follow my hand", "mirror", "copy me"]),
     ("home", ["home", "go home", "reset", "fold", "shrink"]),
     ("wave", ["wave", "waving", "say hi", "say hello"]),
@@ -66,7 +80,7 @@ COMMANDS = [
     ("point", ["point"]),
     ("shrug", ["shrug"]),
     ("sulk", ["sulk", "be sad"]),
-    ("open", ["open", "open gripper"]),
+    ("open", ["open", "open gripper", "release", "let go", "drop it", "put it down"]),
     ("close", ["close", "grab", "close gripper"]),
     ("status", ["status", "what are you doing"]),
 ]
@@ -91,6 +105,11 @@ INSULTS = {
     "shrug": ["Don't know. Don't care.", "Shrugging, because your guess is as bad as mine."],
     "sulk": ["Sulking. Look what you've done to me.", "I'm sad now. This is entirely your fault."],
     "open": ["Opening up. Don't make it emotional.", "Gripper open. Try not to be amazed."],
+    "hold_can": ["Fine. Fetching your precious can. Do you want a medal too?",
+                 "Reaching for the can. I do everything around here.",
+                 "Got it. One can, delivered by a genius, to an idiot."],
+    "no_can": ["I don't see a can. Maybe try putting one in front of the camera?",
+               "No can. Just your face. Disappointing."],
     "close": ["Closing. Keep your fingers away, genius.", "Grabbing nothing, with great skill."],
     "unknown": ["That wasn't a command. That wasn't even a sentence.",
                 "I heard noises. None of them were useful.",
@@ -132,8 +151,16 @@ def pick(lines):
     return bag.pop()
 
 
+CAN_VERBS = {"hold", "grab", "pick", "get", "take", "fetch", "catch", "grip"}
+CAN_NOUNS = {"can", "kan", "con", "cam", "tin", "bottle", "cup", "soda"}   # "can" is often misheard
+
+
 def parse_command(text):
     words = " " + " ".join(re.findall(r"[a-z']+", text.lower())) + " "
+    spoken = set(words.split())
+    if (spoken & CAN_VERBS and spoken & CAN_NOUNS and "you" not in spoken
+            and not spoken & {"stop", "halt", "freeze", "emergency"}):
+        return "hold_can"
     for name, phrases in COMMANDS:
         if any(f" {p} " in words for p in phrases):
             return name
@@ -144,6 +171,38 @@ def parse_command(text):
         if close:
             return single[close[0]]
     return None
+
+
+OLLAMA_URL = "http://localhost:11434"
+AI_COMMANDS = ["wave", "dance", "nod", "shake_no", "bow", "point", "shrug", "sulk",
+               "home", "follow", "open", "close", "hold_can"]
+AI_PROMPT = (
+    "You are MIRROR, a rude robot arm that insults the user. The user said something to you. "
+    "Pick the ONE command from this list that best matches what they asked for, or null if "
+    "the arm cannot do it: " + ", ".join(AI_COMMANDS) + ". "
+    'Reply with JSON only: {"command": "<name or null>", "speech": "<one short rude English sentence>"}. '
+    'Examples: "say hi to everyone" -> wave. "do a little dance for me" -> dance. '
+    '"tell me the weather" -> null.')
+
+
+def ask_ai(text):
+    """Local AI (Ollama) turns free speech into a command. Returns (command or None, speech).
+    Never used for "stop": that is matched by keyword first."""
+    try:
+        models = [m["name"] for m in json.load(
+            urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=2))["models"]]
+        model = os.environ.get("MIRROR_LLM") or next((n for n in models if "3b" in n), models[0])
+        body = {"model": model, "stream": False, "format": "json", "options": {"temperature": 0.2},
+                "messages": [{"role": "system", "content": AI_PROMPT},
+                             {"role": "user", "content": text}]}
+        request = urllib.request.Request(OLLAMA_URL + "/api/chat", json.dumps(body).encode(),
+                                         {"Content-Type": "application/json"})
+        data = json.loads(json.load(urllib.request.urlopen(request, timeout=30))["message"]["content"])
+        command = data.get("command")
+        return (command if command in AI_COMMANDS else None), str(data.get("speech") or "")[:160]
+    except Exception as error:
+        print("AI unavailable:", error)
+        return None, ""
 
 
 def clamp(v, low=0.0, high=180.0):
@@ -166,10 +225,10 @@ def hand_to_pose(points):
                 grip=scale(pinch, 0.3, 1.3, 60, 120))
 
 
-def gesture_pose(name, elapsed, start):
+def gesture_pose(name, elapsed, start, steps=None):
     """Pose at `elapsed` seconds into a gesture, or None once it has finished."""
     previous = start
-    for seconds, target in GESTURES[name]:
+    for seconds, target in (steps or GESTURES[name]):
         if elapsed < seconds:
             t = elapsed / seconds
             t = t * t * (3 - 2 * t)
@@ -188,8 +247,31 @@ class Robot:
         self.gesture = None
         self.started = 0.0
         self.start_pose = list(HOME)
+        self.script = None         # keyframes for a one-off move such as hold_can
+        self.fw_send = None        # send a word to the ESP32 (it plays the gesture itself)
+        self.fw_until = 0.0
+
+    def hold_can(self, goal, now):
+        """Swing round to the can with the gripper open, reach it, then close on it."""
+        start = list(self.pose)
+        over = [goal[0]] + start[1:5] + [CAN_OPEN]
+        reach = list(goal[:5]) + [CAN_OPEN]
+        grip = list(goal[:5]) + [CAN_CLOSED]
+        self.run_script([(1.2, over), (2.0, reach), (0.8, grip)], now)
+
+    def run_script(self, steps, now):
+        """Ease through a list of (seconds, pose) keyframes, then hold the last one."""
+        self.start_pose = list(self.pose)
+        self.script = steps
+        self.mode, self.gesture, self.started = "gesture", "script", now
 
     def command(self, name, now):
+        self.script = None
+        if name in GESTURES and self.fw_send:        # the ESP32 plays it; we stop streaming
+            self.fw_send(name)
+            self.mode = "firmware"
+            self.fw_until = now + sum(sec for sec, _ in GESTURES[name]) + 1.5
+            return
         if name == "stop":
             self.mode = "stopped"
         elif name == "follow":
@@ -204,6 +286,11 @@ class Robot:
             self.start_pose = list(self.pose)
 
     def update(self, hand, now):
+        """Next (flags, pose) to send, or None while the ESP32 is playing a gesture itself."""
+        if self.mode == "firmware":
+            if now < self.fw_until:
+                return None
+            self.mode, self.pose = "hold_pose", list(HOME)   # gestures end at the L rest pose
         if self.mode == "stopped":
             return 0x00, self.pose                      # HOLD
         if self.mode == "follow":
@@ -212,9 +299,11 @@ class Robot:
             target = hand_to_pose(hand)
             self.pose = [p + 0.35 * (t - p) for p, t in zip(self.pose, target)]
         elif self.mode == "gesture":
-            step = gesture_pose(self.gesture, now - self.started, self.start_pose)
+            step = gesture_pose(self.gesture, now - self.started, self.start_pose, self.script)
             if step is None:
                 self.mode = "hold_pose"
+                if self.script:
+                    self.pose = list(self.script[-1][1])      # land exactly on the last keyframe
             else:
                 self.pose = step
         return 0x01, self.pose
@@ -386,6 +475,12 @@ def main():
     args.add_argument("--port", help="follower ESP32 serial port, e.g. COM5")
     args.add_argument("--camera", type=int, default=0)
     args.add_argument("--no-voice", action="store_true")
+    args.add_argument("--no-can", action="store_true", help="skip can detection")
+    args.add_argument("--no-ai", action="store_true", help="keywords only, no local AI")
+    args.add_argument("--local-gestures", action="store_true",
+                      help="stream gestures from the laptop instead of the ESP32 playing them")
+    args.add_argument("--guess-can", action="store_true",
+                      help="reach for the can even before it has been taught (unsafe)")
     args.add_argument("--voice", default="en_US-hfc_female-medium", help="Piper voice name")
     args.add_argument("--speech-model", default="base.en", help="small.en is more accurate")
     args.add_argument("--chatter", type=float, default=9.0,
@@ -427,7 +522,31 @@ def main():
         else:
             print("MIRROR:", text)
 
+    finder, can_map = None, None
+    if not args.no_can:
+        try:
+            from can_vision import CanFinder, CanMap
+            finder, can_map = CanFinder(), CanMap()
+            print("Can detection on.", "Taught." if can_map.calibrated() else
+                  "Not taught yet: it won't reach until you teach 3 can spots (key T).")
+        except Exception as error:
+            print("Can detection is off:", error)
+
+    def grab_can(now):
+        can = finder.latest(now) if finder else None
+        if can is None:
+            say(pick(INSULTS["no_can"]))
+            return
+        if not can_map.calibrated() and not args.guess_can:
+            say("I don't know where the table is. Teach me three can spots first. Press T.")
+            return
+        robot.hold_can(can_map.pose(can), now)
+        say(pick(INSULTS["hold_can"]))
+
     robot = Robot()
+    if link and not args.local_gestures:
+        robot.fw_send = lambda word: link.write((word + "\n").encode())
+    ai_results = queue.Queue()
     keys = {ord("f"): "follow", ord(" "): "stop", ord("h"): "home",
             ord("w"): "wave", ord("d"): "dance"}
     seq, last_heard, received, serial_text = 0, "", "no ESP32 (use --port)", b""
@@ -446,25 +565,42 @@ def main():
                        data=cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
         stamp = max(stamp + 1, int((now - start) * 1000))  # must always increase
         result = detector.detect_for_video(rgb, stamp)
+        if finder:
+            finder.submit(image)
         hand = None
         if result.hand_landmarks:
             hand = [(p.x, p.y) for p in result.hand_landmarks[0]]
             for x, y in hand:
                 cv2.circle(image, (int(x * 640), int(y * 480)), 4, (0, 255, 0), -1)
 
+        def run(name, text, speech=None):
+            if name == "stop":
+                robot.command("stop", now)
+                say("Stopping.")
+            elif name == "hold_can":
+                grab_can(now)
+            elif name == "status":
+                say(f"I'm {robot.mode.replace('_', ' ')}. Unlike you, I pay attention.")
+            else:
+                robot.command(name, now)
+                say(speech or pick(INSULTS[name or ("unknown" if text else "silence")]))
+
         while ears and not ears.heard.empty():
             text = ears.heard.get()
             name = parse_command(text)
             last_heard = f"heard: {text[:40]} -> {name}"
             print(last_heard)
-            if name == "stop":
-                robot.command("stop", now)
-                say("Stopping.")
-            elif name == "status":
-                say(f"I'm {robot.mode.replace('_', ' ')}. Unlike you, I pay attention.")
+            if name is None and text and not args.no_ai:     # not a keyword: ask the AI
+                last_heard = f"AI thinking: {text[:34]}"
+                threading.Thread(target=lambda t=text: ai_results.put((t, *ask_ai(t))),
+                                 daemon=True).start()
             else:
-                robot.command(name, now)
-                say(pick(INSULTS[name or ("unknown" if text else "silence")]))
+                run(name, text)
+        while not ai_results.empty():
+            text, name, speech = ai_results.get()
+            last_heard = f"AI: {text[:28]} -> {name}"
+            print(last_heard)
+            run(name, text, speech)
 
         # Talks on its own, except while listening or while the arm is stopped by you.
         listening = ears and ears.status in ("listening", "thinking")
@@ -474,10 +610,13 @@ def main():
             say(pick(CHATTER))
             quiet_since = now
 
-        flags, angles = robot.update(hand, now)
+        out = robot.update(hand, now)
+        flags, angles = out if out is not None else (0x00, robot.pose)
         seq += 1
         if link:
-            link.write(make_packet(seq, flags, angles, now))
+          try:
+            if out is not None:
+                link.write(make_packet(seq, flags, angles, now))
             serial_text += link.read(link.in_waiting or 0)
             *lines, serial_text = serial_text.split(b"\n")
             for line in lines:
@@ -487,7 +626,18 @@ def main():
                     print("ESP32:", line.decode("ascii", errors="replace").strip().encode("ascii", "replace").decode())
             if lines and received.startswith("no ESP32"):
                 received = "connected, waiting"
+          except Exception as error:                 # the USB cable or power dropped
+            link, robot.fw_send = None, None
+            received = "USB LOST: replug the ESP32, then restart"
+            print("USB lost:", error)
 
+        if finder:
+            for c in finder.boxes():
+                x1, y1 = int((c.cx - c.w / 2) * 640), int((c.cy - c.h / 2) * 480)
+                x2, y2 = int((c.cx + c.w / 2) * 640), int((c.cy + c.h / 2) * 480)
+                cv2.rectangle(image, (x1, y1), (x2, y2), (255, 160, 0), 2)
+                cv2.putText(image, f"{c.label} {c.score:.2f}", (x1, max(15, y1 - 6)), 0, 0.5,
+                            (255, 160, 0), 2)
         screen = np.hstack([image, draw_arm(cv2, np, angles, 480)])
         if ears:
             label, colour = {"listening": ("LISTENING - speak now", (0, 0, 255)),
@@ -516,6 +666,18 @@ def main():
             muted = not muted
             if muted and speaker:
                 speaker.hush()
+        if key == ord("g"):
+            grab_can(now)
+        if key == ord("t") and finder:
+            can = finder.latest(now)
+            if can is None:
+                say("I can't see a can to learn from.")
+            else:
+                count = can_map.add(can, robot.pose)
+                say(f"Learned position {count}." + ("" if count >= 3 else " Show me more."))
+        if key == ord("x") and finder:
+            can_map.clear()
+            say("Forgotten. I'm guessing again.")
         if key in keys:
             robot.command(keys[key], now)
             if keys[key] == "stop" and speaker:
