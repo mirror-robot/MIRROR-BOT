@@ -20,6 +20,10 @@ constexpr uint32_t I2C_HZ = 100000;
 WiFiUDP udp;
 bool udpReady = false;
 uint16_t sequence = 0;
+uint16_t lastAngles[JOINT_COUNT] = {};
+uint16_t referenceAngles[JOINT_COUNT] = {};
+bool haveAngle[JOINT_COUNT] = {};
+bool referenceCaptured[JOINT_COUNT] = {};
 
 void put16(uint8_t *out, uint16_t value) {
   out[0] = uint8_t(value);
@@ -33,7 +37,6 @@ bool selectMuxChannel(uint8_t channel) {
 }
 
 bool readRawAngle(uint8_t channel, uint16_t &centidegrees) {
-  centidegrees = 0;
   if (!selectMuxChannel(channel)) return false;
 
   Wire.beginTransmission(AS5600_ADDR);
@@ -52,14 +55,21 @@ bool readRawAngle(uint8_t channel, uint16_t &centidegrees) {
   return true;
 }
 
-bool sendAngles(const uint16_t angles[JOINT_COUNT]) {
-  // version, flags, sequence, reserved, six uint16 angles, reserved session
+int16_t signedDelta(uint16_t current, uint16_t reference) {
+  int32_t delta = int32_t(current) - int32_t(reference);
+  if (delta >= 18000) delta -= 36000;
+  if (delta < -18000) delta += 36000;
+  return int16_t(delta);
+}
+
+bool sendDeltas(const int16_t deltas[JOINT_COUNT]) {
+  // version, flags, sequence, reserved, six signed int16 deltas, reserved session
   uint8_t packet[22] = {VERSION, MOTION};
   put16(packet + 2, sequence);
   put16(packet + 4, 0);
 
   for (size_t i = 0; i < JOINT_COUNT; ++i) {
-    put16(packet + 6 + 2 * i, angles[i]);
+    put16(packet + 6 + 2 * i, uint16_t(deltas[i]));
   }
 
   put16(packet + 18, 0);
@@ -101,10 +111,31 @@ void loop() {
 
   uint16_t angles[JOINT_COUNT] = {};
   for (uint8_t channel = 0; channel < JOINT_COUNT; ++channel) {
-    // Failed reads remain zero; no magnet/status validation is performed.
-    readRawAngle(channel, angles[channel]);
+    // No magnet/status validation is performed. A failed read keeps the
+    // previous successful angle so it cannot create a false zero movement.
+    uint16_t measured = 0;
+    if (readRawAngle(channel, measured)) {
+      lastAngles[channel] = measured;
+      haveAngle[channel] = true;
+
+      // The first successful reading becomes this channel's zero/reference.
+      // Place the leader in the desired reference pose before power-up/reset.
+      if (!referenceCaptured[channel]) {
+        referenceAngles[channel] = measured;
+        referenceCaptured[channel] = true;
+      }
+    }
+
+    angles[channel] = haveAngle[channel] ? lastAngles[channel] : 0;
   }
 
-  if (sendAngles(angles)) ++sequence;
+  int16_t deltas[JOINT_COUNT] = {};
+  for (size_t i = 0; i < JOINT_COUNT; ++i) {
+    deltas[i] = referenceCaptured[i]
+                    ? signedDelta(angles[i], referenceAngles[i])
+                    : 0;
+  }
+
+  if (sendDeltas(deltas)) ++sequence;
   delay(50);
 }

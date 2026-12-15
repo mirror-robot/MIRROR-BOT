@@ -3,8 +3,8 @@ import struct
 import time
 
 
-# version, flags, sequence, reserved, six uint16 centidegree angles, reserved
-MOTION = struct.Struct("<BBHH6HI")
+# version, flags, sequence, reserved, six int16 centidegree deltas, reserved
+MOTION = struct.Struct("<BBHH6hI")
 JOINTS = ("Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper")
 
 
@@ -33,10 +33,10 @@ def main() -> None:
             if now - last_print < 0.25:
                 continue
 
-            angles = values[:6]
+            deltas = values[:6]
             text = " | ".join(
-                f"{joint} {angle / 100:.2f} deg"
-                for joint, angle in zip(JOINTS, angles)
+                f"{joint} {delta / 100:+.2f} deg"
+                for joint, delta in zip(JOINTS, deltas)
             )
             print(f"seq={sequence} | {text}")
             last_print = now
