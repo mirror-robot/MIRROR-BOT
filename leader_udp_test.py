@@ -40,7 +40,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 break
 
     if not acknowledged:
-        raise SystemExit("No SYNC_ACK. Check the six sensors and restart both tests.")
+        raise SystemExit(
+            "No SYNC_ACK. Check the required sensors and restart both tests."
+        )
 
     print(f"SYNC_ACK received for session {session}")
     sock.settimeout(2)
@@ -55,7 +57,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         if sender != leader or len(packet) != MOTION.size:
             continue
 
-        version, flags, seq, _, *fields = MOTION.unpack(packet)
+        version, flags, seq, valid_mask, *fields = MOTION.unpack(packet)
         if version != 3 or flags != 1 or fields[-1] != session:
             continue
 
@@ -63,7 +65,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         if now - last_print >= 0.25:
             angles = " | ".join(
                 f"{joint} {delta / 100:+.2f}°"
-                for joint, delta in zip(JOINTS, fields[:-1])
+                for channel, (joint, delta) in enumerate(zip(JOINTS, fields[:-1]))
+                if valid_mask & (1 << channel)
             )
-            print(f"seq={seq} | {angles}")
+            missing = ", ".join(
+                joint
+                for channel, joint in enumerate(JOINTS)
+                if not valid_mask & (1 << channel)
+            )
+            suffix = f" | invalid={missing}" if missing else ""
+            print(f"seq={seq} | valid=0x{valid_mask:02X} | {angles}{suffix}")
             last_print = now
