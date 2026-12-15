@@ -7,7 +7,7 @@
 constexpr char WIFI_SSID[] = "WE 2026";
 constexpr char WIFI_PASSWORD[] = "P@ssw0rd";
 
-const IPAddress PI_IP(192, 168, 1, 13);
+const IPAddress PI_IP(192, 168, 1, 9);
 constexpr uint16_t PI_PORT = 5005;
 constexpr uint16_t LEADER_PORT = 5006;
 constexpr uint8_t MUX_ADDR = 0x70;
@@ -69,22 +69,44 @@ bool readRegister(uint8_t reg, uint8_t *out, size_t count) {
   return true;
 }
 
-bool readJoint(uint8_t channel, uint16_t &angle) {
+enum class JointReadError : uint8_t {
+  None,
+  MuxSelect,
+  AngleRegister,
+  StatusRegister,
+  MagnetStatus,
+};
+
+const char *jointReadErrorName(JointReadError error) {
+  switch (error) {
+    case JointReadError::None: return "ok";
+    case JointReadError::MuxSelect: return "mux-select";
+    case JointReadError::AngleRegister: return "angle-i2c";
+    case JointReadError::StatusRegister: return "status-i2c";
+    case JointReadError::MagnetStatus: return "magnet-status";
+  }
+  return "unknown";
+}
+
+JointReadError readJoint(uint8_t channel, uint16_t &angle, uint8_t &status) {
   Wire.beginTransmission(MUX_ADDR);
   Wire.write(uint8_t(1U << channel));
-  if (Wire.endTransmission() != 0) return false;
+  if (Wire.endTransmission() != 0) return JointReadError::MuxSelect;
 
   uint8_t rawBytes[2];
-  uint8_t status;
-  if (!readRegister(0x0C, rawBytes, sizeof(rawBytes)) ||
-      !readRegister(0x0B, &status, 1)) return false;
+  if (!readRegister(0x0C, rawBytes, sizeof(rawBytes))) {
+    return JointReadError::AngleRegister;
+  }
+  if (!readRegister(0x0B, &status, 1)) {
+    return JointReadError::StatusRegister;
+  }
 
   // Require magnet detected, with neither field-strength warning set.
-  if ((status & 0x38) != 0x20) return false;
+  if ((status & 0x38) != 0x20) return JointReadError::MagnetStatus;
 
   const uint16_t raw = ((rawBytes[0] & 0x0F) << 8) | rawBytes[1];
   angle = uint16_t((raw * 36000UL + 2048) / 4096);
-  return true;
+  return JointReadError::None;
 }
 
 int16_t signedDelta(uint16_t current, uint16_t reference) {
@@ -165,13 +187,18 @@ void loop() {
   uint8_t validMask = 0;
   bool requiredSensorsValid = true;
   for (uint8_t channel = 0; channel < JOINT_COUNT; ++channel) {
-    if (readJoint(channel, angles[channel])) {
+    uint8_t status = 0;
+    const JointReadError error = readJoint(channel, angles[channel], status);
+    if (error == JointReadError::None) {
       validMask |= uint8_t(1U << channel);
     } else {
       if ((REQUIRED_SENSOR_MASK & (1U << channel)) != 0) {
         requiredSensorsValid = false;
       }
-      if (report) Serial.printf("CH%u invalid sensor reading\n", unsigned(channel));
+      if (report) {
+        Serial.printf("CH%u invalid: %s (status=0x%02X)\n",
+                      unsigned(channel), jointReadErrorName(error), status);
+      }
     }
   }
 
