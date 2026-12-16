@@ -4,18 +4,22 @@
 #include <WiFiUdp.h>
 
 constexpr char WIFI_SSID[] = "WE 2026";
-constexpr char WIFI_PASSWORD[] = "P@ss0rd";
+constexpr char WIFI_PASSWORD[] = "P@ssw0rd";
 
-const IPAddress PI_IP(192, 168, 1, 9);
+// Matches the working I2C diagnostic sketch.
+constexpr int SDA_PIN = 22;
+constexpr int SCL_PIN = 21;
+constexpr uint32_t I2C_HZ = 100000;
+
+const IPAddress PI_IP(192, 168, 1, 11);
 constexpr uint16_t PI_PORT = 5005;
 constexpr uint16_t LEADER_PORT = 5006;
 constexpr uint8_t MUX_ADDR = 0x70;
-constexpr uint8_t AS5600_ADDR = 0x36;
-constexpr uint8_t AS5600_ANGLE_REGISTER = 0x0C;
+constexpr uint8_t SENSOR_ADDR = 0x36;
+constexpr uint8_t ANGLE_REGISTER = 0x0C;
 constexpr uint8_t VERSION = 0x03;
 constexpr uint8_t MOTION = 0x01;
 constexpr size_t JOINT_COUNT = 6;
-constexpr uint32_t I2C_HZ = 100000;
 
 WiFiUDP udp;
 bool udpReady = false;
@@ -30,20 +34,20 @@ void put16(uint8_t *out, uint16_t value) {
   out[1] = uint8_t(value >> 8);
 }
 
-bool selectMuxChannel(uint8_t channel) {
+bool selectChannel(uint8_t channel) {
   Wire.beginTransmission(MUX_ADDR);
   Wire.write(uint8_t(1U << channel));
   return Wire.endTransmission() == 0;
 }
 
 bool readRawAngle(uint8_t channel, uint16_t &centidegrees) {
-  if (!selectMuxChannel(channel)) return false;
+  if (!selectChannel(channel)) return false;
 
-  Wire.beginTransmission(AS5600_ADDR);
-  Wire.write(AS5600_ANGLE_REGISTER);
+  Wire.beginTransmission(SENSOR_ADDR);
+  Wire.write(ANGLE_REGISTER);
   if (Wire.endTransmission(false) != 0) return false;
 
-  if (Wire.requestFrom(AS5600_ADDR, uint8_t(2)) != 2) {
+  if (Wire.requestFrom(SENSOR_ADDR, uint8_t(2)) != 2) {
     while (Wire.available()) Wire.read();
     return false;
   }
@@ -63,7 +67,8 @@ int16_t signedDelta(uint16_t current, uint16_t reference) {
 }
 
 bool sendDeltas(const int16_t deltas[JOINT_COUNT]) {
-  // version, flags, sequence, reserved, six signed int16 deltas, reserved session
+  // 22 bytes: version, flags, sequence, reserved,
+  // six signed int16 deltas, reserved session.
   uint8_t packet[22] = {VERSION, MOTION};
   put16(packet + 2, sequence);
   put16(packet + 4, 0);
@@ -82,7 +87,7 @@ bool sendDeltas(const int16_t deltas[JOINT_COUNT]) {
 
 void setup() {
   Serial.begin(115200);
-  Wire.begin(21, 22, I2C_HZ);
+  Wire.begin(SDA_PIN, SCL_PIN, I2C_HZ);
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -106,20 +111,19 @@ void loop() {
 
     Serial.print("Leader IP ");
     Serial.println(WiFi.localIP());
-    Serial.println("Raw angle streaming started");
+    Serial.println("Raw calibrated delta streaming started");
   }
 
   uint16_t angles[JOINT_COUNT] = {};
   for (uint8_t channel = 0; channel < JOINT_COUNT; ++channel) {
-    // No magnet/status validation is performed. A failed read keeps the
-    // previous successful angle so it cannot create a false zero movement.
     uint16_t measured = 0;
+
+    // No magnet/status validation. A failed I2C read keeps the last value.
     if (readRawAngle(channel, measured)) {
       lastAngles[channel] = measured;
       haveAngle[channel] = true;
 
-      // The first successful reading becomes this channel's zero/reference.
-      // Place the leader in the desired reference pose before power-up/reset.
+      // Put the leader in the desired reference pose before reset/power-up.
       if (!referenceCaptured[channel]) {
         referenceAngles[channel] = measured;
         referenceCaptured[channel] = true;
