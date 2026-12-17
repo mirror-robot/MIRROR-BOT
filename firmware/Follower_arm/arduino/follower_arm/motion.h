@@ -26,17 +26,39 @@ const int HOLD_HOME_MS     = 500;         // wait at 90
 const int UPDATE_RATE_HZ = 50;            // smoothMove steps per second
 const int STEP_MS        = 1000 / UPDATE_RATE_HZ;   // 20 ms
 
-// Per-joint limits. Every angle is clamped to these.
-// TODO: narrow the GRIPPER (joint 5) range so it can't crush itself!
-const float LIMIT_MIN[NUM_JOINTS] = {0, 0, 0, 0, 0, 0};
-const float LIMIT_MAX[NUM_JOINTS] = {180, 180, 180, 180, 180, 180};
-
 // Per-joint calibration: degrees added to every angle on its way to the servo.
 // The .ino may define JOINT_OFFSETS before including this file; default is none.
 #ifndef JOINT_OFFSETS
 #define JOINT_OFFSETS {0, 0, 0, 0, 0, 0}
 #endif
 const float JOINT_OFFSET[NUM_JOINTS] = JOINT_OFFSETS;
+
+// Highest angle each servo may be sent (degrees at the servo). 180 is the nominal travel; a
+// servo that really turns further can be given more here, or live with the typed "max" command.
+// The .ino may define JOINT_SERVO_MAX before including this file.
+#ifndef JOINT_SERVO_MAX
+#define JOINT_SERVO_MAX {180, 180, 180, 180, 180, 180}
+#endif
+float SERVO_MAX[NUM_JOINTS] = JOINT_SERVO_MAX;
+
+// Per-joint limits. Every angle is clamped to these. The limits follow the offset so the
+// servo can use its whole travel: servo = angle + offset, so angle runs from -offset
+// to SERVO_MAX - offset (with no offset and 180 that is the usual 0-180).
+// TODO: narrow the GRIPPER (joint 5) range so it can't crush itself!
+float LIMIT_MIN[NUM_JOINTS] = {-JOINT_OFFSET[0], -JOINT_OFFSET[1], -JOINT_OFFSET[2],
+                               -JOINT_OFFSET[3], -JOINT_OFFSET[4], -JOINT_OFFSET[5]};
+float LIMIT_MAX[NUM_JOINTS] = {SERVO_MAX[0] - JOINT_OFFSET[0], SERVO_MAX[1] - JOINT_OFFSET[1],
+                               SERVO_MAX[2] - JOINT_OFFSET[2], SERVO_MAX[3] - JOINT_OFFSET[3],
+                               SERVO_MAX[4] - JOINT_OFFSET[4], SERVO_MAX[5] - JOINT_OFFSET[5]};
+
+// Change how far one servo may turn (degrees at the servo, 90..300).
+void setServoMax(int joint, float servoMax) {
+  if (joint < 0 || joint >= NUM_JOINTS) return;
+  if (servoMax < 90) servoMax = 90;
+  if (servoMax > 300) servoMax = 300;
+  SERVO_MAX[joint] = servoMax;
+  LIMIT_MAX[joint] = servoMax - JOINT_OFFSET[joint];
+}
 
 // ---------------- Hardware hooks (defined elsewhere) ----------------
 void hwWriteTicks(int channel, int ticks);   // set one PCA9685 channel
@@ -72,7 +94,7 @@ void writeAngle(int joint, float angle) {
   angle = clampAngle(joint, angle);
   float servoAngle = angle + JOINT_OFFSET[joint];     // calibration, then keep in servo range
   if (servoAngle < 0) servoAngle = 0;
-  if (servoAngle > 180) servoAngle = 180;
+  if (servoAngle > SERVO_MAX[joint]) servoAngle = SERVO_MAX[joint];
   hwWriteTicks(JOINT_CHANNEL[joint], angleToTicks(servoAngle));
   currentAngle[joint] = angle;
 }

@@ -12,14 +12,20 @@
 #include <esp_wifi.h>
 #include <Adafruit_PWMServoDriver.h>
 
+// Joints, in servo-channel order (PCA9685 ch0..ch5):
+//   0 B  base      1 S  shoulder   2 E  elbow
+//   3 WB wrist bend (pitch)        4 WT wrist twist (roll)        5 G  gripper
 // Arm calibration: added to every angle before it reaches the servo (degrees).
 float OFFSET_BASE     = 60.0;
 float OFFSET_SHOULDER = -45.0;
 float OFFSET_ELBOW    = -70.0;
-float OFFSET_WRIST_P  = -30.0;
-float OFFSET_WRIST_R  = 0.0;
+float OFFSET_WRIST_P  = -30.0;    // WB  (not calibrated yet, value from the first guess)
+float OFFSET_WRIST_R  = 0.0;      // WT  (not calibrated yet)
 float OFFSET_GRIPPER  = 0.0;
 #define JOINT_OFFSETS {OFFSET_BASE, OFFSET_SHOULDER, OFFSET_ELBOW, OFFSET_WRIST_P, OFFSET_WRIST_R, OFFSET_GRIPPER}
+// How far each servo may turn (degrees at the servo). The elbow really turns to 250, which is
+// angle 320 with its -70 offset. Every other servo is limited to the nominal 180.
+#define JOINT_SERVO_MAX {180, 180, 250, 180, 180, 180}
 
 #include "motion.h"
 #include "dummy_messages.h"
@@ -42,7 +48,7 @@ const int STATS_EVERY_MS = 2000;          // how often to print the frame counte
 
 // Start position: everything folded (base, shoulder, elbow, wrist, roll, gripper).
 // Must match HOME in laptop/mirror_laptop.py. TUNE on the real arm.
-const float FOLDED_POSE[NUM_JOINTS] = {90, 45, 170, 170, 90, 60};
+const float FOLDED_POSE[NUM_JOINTS] = {60, 225, 320, 90, 90, 60};   // B S E WB WT G: the fold found with fold_tuner.py (WB/WT not calibrated: neutral 90)
 
 Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);
 WiFiUDP udp;
@@ -145,6 +151,96 @@ bool haveFrame = false;                   // got at least one valid frame
 bool linkLost = false;                    // watchdog already fired
 unsigned long framesOk = 0, framesRejected = 0;
 
+// ---------------- Built-in gestures ----------------
+// A voice word ("wave", "dance", ...) typed over USB (laptop, Jetson or Serial Monitor)
+// plays a fixed motion HERE on the ESP32, so it keeps running smoothly whatever the
+// sender is doing. Poses are logical angles (all 90 = the L shape); the offsets are added later.
+// Pose order: base, shoulder, elbow, wrist, roll, gripper. Every gesture ends back at REST.
+struct Key { float seconds; float pose[6]; };
+#define REST {60, 225, 320, 90, 90, 60}       // keep equal to FOLDED_POSE
+
+const Key G_WAVE[] = {{0.6f, {90, 90, 60, 90, 90, 90}},
+                      {0.3f, {90, 90, 60, 90, 50, 90}}, {0.3f, {90, 90, 60, 90, 130, 90}},
+                      {0.3f, {90, 90, 60, 90, 50, 90}}, {0.3f, {90, 90, 60, 90, 130, 90}},
+                      {0.3f, {90, 90, 60, 90, 50, 90}}, {0.3f, {90, 90, 60, 90, 130, 90}},
+                      {0.8f, REST}};
+const Key G_DANCE[] = {{0.5f, {60, 90, 70, 90, 90, 90}}, {0.5f, {120, 90, 110, 90, 90, 90}},
+                       {0.5f, {60, 70, 90, 90, 90, 120}}, {0.5f, {120, 110, 90, 90, 90, 60}},
+                       {0.5f, {60, 90, 70, 90, 90, 90}}, {0.5f, {120, 90, 110, 90, 90, 90}},
+                       {0.5f, {60, 70, 90, 90, 90, 120}}, {0.5f, {120, 110, 90, 90, 90, 60}},
+                       {1.0f, REST}};
+const Key G_NOD[] = {{0.3f, {90, 90, 90, 60, 90, 90}}, {0.3f, {90, 90, 90, 115, 90, 90}},
+                     {0.3f, {90, 90, 90, 60, 90, 90}}, {0.3f, {90, 90, 90, 115, 90, 90}},
+                     {0.3f, {90, 90, 90, 60, 90, 90}}, {0.3f, {90, 90, 90, 115, 90, 90}},
+                     {0.6f, REST}};
+const Key G_NO[] = {{0.3f, {65, 90, 90, 90, 90, 90}}, {0.3f, {115, 90, 90, 90, 90, 90}},
+                    {0.3f, {65, 90, 90, 90, 90, 90}}, {0.3f, {115, 90, 90, 90, 90, 90}},
+                    {0.3f, {65, 90, 90, 90, 90, 90}}, {0.3f, {115, 90, 90, 90, 90, 90}},
+                    {0.6f, REST}};
+const Key G_BOW[] = {{1.2f, {90, 125, 90, 120, 90, 90}}, {1.0f, {90, 125, 90, 120, 90, 90}},
+                     {1.2f, REST}};
+const Key G_POINT[] = {{0.8f, {90, 100, 135, 90, 90, 60}}, {1.5f, {90, 100, 135, 90, 90, 60}},
+                       {1.0f, REST}};
+const Key G_SHRUG[] = {{0.4f, {90, 65, 90, 90, 130, 90}}, {0.8f, {90, 65, 90, 90, 130, 90}},
+                       {0.8f, REST}};
+const Key G_SULK[] = {{1.5f, {90, 120, 90, 130, 90, 60}}, {2.0f, {90, 120, 90, 130, 90, 60}},
+                      {1.2f, REST}};
+
+struct Gesture { const char* name; const char* alias; const Key* keys; int count; };
+#define KEYS(a) a, (int)(sizeof(a) / sizeof(a[0]))
+const Gesture GESTURES[] = {
+  {"wave", "hello", KEYS(G_WAVE)},   {"dance", "", KEYS(G_DANCE)},
+  {"nod", "yes", KEYS(G_NOD)},       {"shake_no", "no", KEYS(G_NO)},
+  {"bow", "", KEYS(G_BOW)},          {"point", "", KEYS(G_POINT)},
+  {"shrug", "", KEYS(G_SHRUG)},      {"sulk", "sad", KEYS(G_SULK)},
+};
+const int NUM_GESTURES = sizeof(GESTURES) / sizeof(GESTURES[0]);
+
+bool pendingOk = false;                   // a B:S:E:W:G command is moving; reply OK when it arrives
+unsigned long pendingSince = 0;
+
+const Gesture* gesture = nullptr;         // the one playing now, or nullptr
+int gestureKey = 0;
+unsigned long gestureKeyStartMs = 0;
+float gestureFrom[NUM_JOINTS];
+
+// Start a gesture by name or alias. Returns false if there is no such gesture.
+bool startGesture(const char* word) {
+  for (int i = 0; i < NUM_GESTURES; i++) {
+    if (strcmp(word, GESTURES[i].name) == 0 || (GESTURES[i].alias[0] && strcmp(word, GESTURES[i].alias) == 0)) {
+      gesture = &GESTURES[i];
+      gestureKey = 0;
+      gestureKeyStartMs = millis();
+      for (int j = 0; j < NUM_JOINTS; j++) gestureFrom[j] = currentAngle[j];
+      return true;
+    }
+  }
+  return false;
+}
+
+// Called every loop: move the TARGETS along the gesture; streamStep() does the moving.
+void gestureTick() {
+  if (!gesture) return;
+  unsigned long now = millis();
+  const Key& key = gesture->keys[gestureKey];
+  float t = (now - gestureKeyStartMs) / (key.seconds * 1000.0f);
+  if (t >= 1.0f) {
+    for (int j = 0; j < NUM_JOINTS; j++) {
+      gestureFrom[j] = key.pose[j];
+      streamTarget[j] = clampAngle(j, key.pose[j]);
+    }
+    gestureKeyStartMs = now;
+    if (++gestureKey >= gesture->count) {
+      gesture = nullptr;
+      Serial.println("gesture done");
+    }
+    return;
+  }
+  float e = t * t * (3.0f - 2.0f * t);
+  for (int j = 0; j < NUM_JOINTS; j++)
+    streamTarget[j] = clampAngle(j, gestureFrom[j] + (key.pose[j] - gestureFrom[j]) * e);
+}
+
 // Show an accepted message, only now and then so the monitor stays readable.
 void printFrame(const uint8_t* buf) {
   static unsigned long lastPrintMs = 0;
@@ -169,6 +265,7 @@ void handlePacket(const uint8_t* buf, size_t length) {
   wire::Status status = handleStreamMessage(buf, length, rxState, &action);
   if (status == wire::Status::Ok) {
     framesOk++;
+    gesture = nullptr;                    // a live frame from the laptop takes over
     haveFrame = true;
     linkLost = false;
     lastFrameMs = millis();
@@ -185,9 +282,68 @@ void handlePacket(const uint8_t* buf, size_t length) {
 #if LINK_MODE == 3
 // Typed commands from the Arduino serial monitor (115200, line ending "New Line"):
 //   fold   up   open   close   stop   or  "<joint 0-5> <angle 0-180>"  e.g. 0 120
+//   wave  dance  nod  shake_no  bow  point  shrug  sulk   (hello, yes, no, sad also work)
 void runTyped(const char* text) {
   int joint;
   float angle;
+  float b, sh, el, wr, gr;
+  // Six-joint line:  B:60 S:225 E:320 WB:90 WT:90 G:60   (logical angles, every joint)
+  float wt;
+  if (sscanf(text, "B:%f S:%f E:%f WB:%f WT:%f G:%f", &b, &sh, &el, &wr, &wt, &gr) == 6) {
+    const float v[6] = {b, sh, el, wr, wt, gr};
+    for (int j = 0; j < NUM_JOINTS; j++) {     // each joint has its own range: -offset .. servoMax-offset
+      if (!(v[j] >= LIMIT_MIN[j] && v[j] <= LIMIT_MAX[j])) { Serial.println("ERR"); return; }
+    }
+    gesture = nullptr;
+    for (int j = 0; j < NUM_JOINTS; j++) streamTarget[j] = clampAngle(j, v[j]);
+    pendingOk = true;
+    pendingSince = millis();
+    return;                               // "OK" is printed by okTick() once the arm has arrived
+  }
+  // Pick-and-place line from the laptop:  B:90 S:90 E:90 W:90 G:120   (WB only, WT stays where it is)
+  if (sscanf(text, "B:%f S:%f E:%f W:%f G:%f", &b, &sh, &el, &wr, &gr) == 5) {
+    const float v[5] = {b, sh, el, wr, gr};
+    const int jointOf[5] = {0, 1, 2, 3, 5};
+    for (int i = 0; i < 5; i++) {     // each joint has its own range: -offset .. servoMax-offset
+      if (!(v[i] >= LIMIT_MIN[jointOf[i]] && v[i] <= LIMIT_MAX[jointOf[i]])) { Serial.println("ERR"); return; }
+    }
+    gesture = nullptr;
+    streamTarget[0] = clampAngle(0, b);
+    streamTarget[1] = clampAngle(1, sh);
+    streamTarget[2] = clampAngle(2, el);
+    streamTarget[3] = clampAngle(3, wr);
+    streamTarget[5] = clampAngle(5, gr);
+    pendingOk = true;
+    pendingSince = millis();
+    return;                               // "OK" is printed by okTick() once the arm has arrived
+  }
+  // "pose": report where the arm is going (logical angles), so a tool can carry on from there.
+  if (strcmp(text, "pose") == 0) {
+    Serial.print("POSE");
+    for (int j = 0; j < NUM_JOINTS; j++) {
+      Serial.print(" ");
+      Serial.print(streamTarget[j], 1);
+    }
+    Serial.println();
+    return;
+  }
+  // "max <joint 0-5> <servo degrees 90-300>": let one servo turn further than 180 (until reboot).
+  if (sscanf(text, "max %d %f", &joint, &angle) == 2 && joint >= 0 && joint < NUM_JOINTS) {
+    setServoMax(joint, angle);
+    Serial.print("OK, joint ");
+    Serial.print(joint);
+    Serial.print(" servo max ");
+    Serial.print(SERVO_MAX[joint], 0);
+    Serial.print(" = angle up to ");
+    Serial.println(LIMIT_MAX[joint], 0);
+    return;
+  }
+  if (startGesture(text)) {
+    Serial.print("OK, gesture ");
+    Serial.println(text);
+    return;
+  }
+  gesture = nullptr;                      // any other command ends a gesture
   if (strcmp(text, "stop") == 0) {
     streamHold();
   } else if (strcmp(text, "fold") == 0) {
@@ -201,7 +357,7 @@ void runTyped(const char* text) {
   } else if (sscanf(text, "%d %f", &joint, &angle) == 2 && joint >= 0 && joint < NUM_JOINTS) {
     streamTarget[joint] = clampAngle(joint, angle);
   } else {
-    Serial.println("unknown. Use: fold, up, open, close, stop, or <joint 0-5> <angle>");
+    Serial.println("unknown. Use: fold, up, open, close, stop, wave, dance, nod, shake_no, bow, point, shrug, sulk, or <joint 0-5> <angle>");
     return;
   }
   Serial.print("OK, target:");
@@ -213,14 +369,14 @@ void runTyped(const char* text) {
   for (int j = 0; j < NUM_JOINTS; j++) {
     float s = streamTarget[j] + JOINT_OFFSET[j];
     Serial.print(" ");
-    Serial.print(s < 0 ? 0 : (s > 180 ? 180 : s), 0);
+    Serial.print(s < 0 ? 0 : (s > SERVO_MAX[j] ? SERVO_MAX[j] : s), 0);
   }
   Serial.println();
 }
 
 // Collect typed characters until Enter.
 void typedByte(uint8_t b) {
-  static char line[24];
+  static char line[64];
   static size_t n = 0;
   if (b == '\n' || b == '\r') {
     line[n] = 0;
@@ -285,6 +441,18 @@ void receivePackets() {
 #endif
 }
 
+// After a B:S:E:W:G command, say OK once every joint has arrived (or after 6 s).
+void okTick() {
+  if (!pendingOk) return;
+  bool arrived = true;
+  for (int j = 0; j < NUM_JOINTS; j++)
+    if (fabsf(currentAngle[j] - streamTarget[j]) > 1.0f) arrived = false;
+  if (arrived || millis() - pendingSince > 6000) {
+    Serial.println("OK");
+    pendingOk = false;
+  }
+}
+
 // Every STREAM_STEP_MS, walk the servos one small step toward the targets.
 void stepServos() {
   unsigned long now = millis();
@@ -317,7 +485,9 @@ void printStats() {
 
 void loop() {
   receivePackets();
+  gestureTick();
   stepServos();
+  okTick();
   watchdog();
   printStats();
 }

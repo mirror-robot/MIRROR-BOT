@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d10">
+<title>MIRROR-BOT Control Deck</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%23ff5a36' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%233de0d0'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="arm.css">
+<link rel="stylesheet" href="vision.css">
+<link rel="stylesheet" href="voice.css">
+<link rel="stylesheet" href="system.css">
+<script defer src="app.js"></script>
+<script defer src="arm.js"></script>
+<script defer src="vision.js"></script>
+<script defer src="voice.js"></script>
+<script defer src="system.js"></script>
+</head>
+<body data-link="lost" data-estop="false">
+<a class="skip-link" href="#deck">Skip to controls</a>
+
+<header id="topbar" role="banner">
+  <div class="brand">
+    <div class="ring-wrap" aria-hidden="true"><div class="ring"></div><span class="ring-core"></span></div>
+    <div class="wordmark">
+      <b>MIR<span>R</span>OR</b>
+      <small>control deck</small>
+    </div>
+  </div>
+  <div class="top-status">
+    <span id="link-pill" class="chip" data-link="lost" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="link-text">Link lost</span></span>
+    <span id="mode-badge" class="badge" data-mode="sim">SIM</span>
+    <span id="top-meta" class="top-meta" aria-hidden="true"></span>
+  </div>
+  <div class="top-spacer"></div>
+  <button id="help-btn" class="btn btn-ghost" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+  <div class="estop-wrap">
+    <p id="estop-note" class="estop-note">Freezes the arm where it is. Nothing moves until you resume.</p>
+    <button id="estop" type="button" aria-describedby="estop-note" aria-pressed="false">
+      <span class="estop-ico" aria-hidden="true"></span>
+      <span id="estop-label">Emergency stop</span>
+      <kbd aria-hidden="true">Space</kbd>
+    </button>
+  </div>
+</header>
+<div id="estop-banner" role="alert">EMERGENCY STOP ACTIVE. The arm is frozen and will ignore commands until you press Resume.</div>
+
+<main id="deck" tabindex="-1">
+  <section id="panel-arm" aria-label="Arm control" aria-busy="true">
+    <div class="panel-shell" data-placeholder>
+      <h2 class="ph">Arm</h2>
+      <div class="skel-wrap"><span class="skel-block"></span><span class="skel-line w80"></span><span class="skel-line w60"></span></div>
+    </div>
+  </section>
+  <section id="panel-vision" aria-label="Vision" aria-busy="true">
+    <div class="panel-shell" data-placeholder>
+      <h2 class="ph">Vision</h2>
+      <div class="skel-wrap"><span class="skel-block"></span><span class="skel-line w60"></span><span class="skel-line w40"></span></div>
+    </div>
+  </section>
+  <section id="panel-voice" aria-label="Voice" aria-busy="true">
+    <div class="panel-shell" data-placeholder>
+      <h2 class="ph">Voice</h2>
+      <div class="skel-wrap"><span class="skel-line w80"></span><span class="skel-line w60"></span><span class="skel-line w40"></span></div>
+    </div>
+  </section>
+  <section id="panel-system" aria-label="System" aria-busy="true">
+    <div class="panel-shell" data-placeholder>
+      <h2 class="ph">System</h2>
+      <div class="skel-wrap"><span class="skel-line w60"></span><span class="skel-line w80"></span><span class="skel-line w40"></span></div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+
+<div id="shortcuts" role="dialog" aria-modal="true" aria-labelledby="sc-title">
+  <div class="sc-box">
+    <h2 id="sc-title">Keyboard shortcuts</h2>
+    <p>For people who refuse to click. Respect.</p>
+    <ul>
+      <li><span>Emergency stop / resume</span><kbd class="k">Space</kbd></li>
+      <li><span>Show this overlay</span><kbd class="k">?</kbd></li>
+      <li><span>Close overlay</span><kbd class="k">Esc</kbd></li>
+    </ul>
+    <p style="font-style:normal;margin:0 0 16px">Space is ignored while you are typing in a text field.</p>
+    <button class="btn btn-primary" id="sc-close" type="button">Got it</button>
+  </div>
+</div>
+</body>
+</html>

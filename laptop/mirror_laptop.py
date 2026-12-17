@@ -188,6 +188,19 @@ AI_PROMPT = (
 def ask_ai(text):
     """Local AI (Ollama) turns free speech into a command. Returns (command or None, speech).
     Never used for "stop": that is matched by keyword first."""
+    brain = os.environ.get("MIRROR_BRAIN")          # the Jetson: http://192.168.1.13:8090
+    if brain:
+        try:
+            request = urllib.request.Request(brain.rstrip("/") + "/ask", json.dumps({"text": text}).encode(),
+                                             {"Content-Type": "application/json"})
+            data = json.load(urllib.request.urlopen(request, timeout=90))
+            cmd = data.get("command") or {}
+            action, params = cmd.get("action"), cmd.get("params") or {}
+            command = {"gesture": params.get("name"), "home": "home", "mirror": "follow",
+                       "sync": "follow", "ai_pick": "hold_can"}.get(action)
+            return (command if command in AI_COMMANDS else None), str(data.get("speech") or "")[:160]
+        except Exception as error:
+            print("Jetson brain unavailable, trying local AI:", error)
     try:
         models = [m["name"] for m in json.load(
             urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=2))["models"]]
@@ -475,6 +488,7 @@ def main():
     args.add_argument("--port", help="follower ESP32 serial port, e.g. COM5")
     args.add_argument("--camera", type=int, default=0)
     args.add_argument("--no-voice", action="store_true")
+    args.add_argument("--brain", help="Jetson brain, e.g. http://192.168.1.13:8090 (or set MIRROR_BRAIN)")
     args.add_argument("--no-can", action="store_true", help="skip can detection")
     args.add_argument("--no-ai", action="store_true", help="keywords only, no local AI")
     args.add_argument("--local-gestures", action="store_true",
@@ -486,6 +500,8 @@ def main():
     args.add_argument("--chatter", type=float, default=9.0,
                       help="seconds of quiet before it talks on its own")
     args = args.parse_args()
+    if args.brain:
+        os.environ["MIRROR_BRAIN"] = args.brain
 
     import cv2
     import mediapipe as mp

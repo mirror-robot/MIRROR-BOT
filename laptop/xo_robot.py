@@ -139,9 +139,9 @@ def main():
         else:
             print("MIRROR:", text)
 
-    camera = cv2.VideoCapture(args.camera)
+    camera = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)   # DirectShow: numbering matches Windows' list
     if not camera.isOpened():
-        raise SystemExit("Could not open the camera. Try --camera 1")
+        raise SystemExit("Could not open the camera. Try --camera 1 (0 = external, 1 = laptop here)")
     for _ in range(30):                          # let auto-exposure settle (first frames are dark)
         camera.read()
         time.sleep(0.03)
@@ -220,7 +220,8 @@ def main():
             status = f"click the board's {labels[min(len(picking), 3)]} corner"
         elif corners:
             flat, matrix = xc.flatten(cv2, np, frame, corners)
-            if not busy:                                  # the arm hides the board while moving
+            covered = xc.covered_cells(cv2, np, flat)     # a hand/arm over the board: do not read
+            if not busy and not covered:                  # the arm hides the board while moving
                 reading = xc.read_cells_pieces(cv2, np, flat)
                 history.append(reading)
             else:
@@ -237,6 +238,8 @@ def main():
                 taught = str(i) in teach["cells"]
                 cv2.putText(shown, str(i + 1), (int(px) - 8, int(py) - 22), 0, 0.6,
                             (0, 255, 0) if taught else (0, 200, 255), 2)
+                cv2.putText(shown, xc.xo_ai.coord(i), (int(px) - 10, int(py) + 32), 0, 0.5,
+                            (220, 220, 220), 1)                 # the square's row+column name
                 if reading[i] != " ":
                     cv2.putText(shown, reading[i], (int(px) - 12, int(py) + 12), 0, 1.2,
                                 (0, 0, 255) if reading[i] == "X" else (255, 200, 0), 3)
@@ -250,10 +253,13 @@ def main():
                 play(player.suggest, now)
                 say(f"O goes in the {xc.NAMES[player.suggest]}.")
             status = ("MIRROR is moving..." if busy else
+                      "Hand over the board: squares " + " ".join(xc.xo_ai.coord(i) for i in covered)
+                      + ". Take it away." if covered else
                       player.problem or
                       ("Game over. Clear the board to play again." if player.over else
                        "Teach first: still need " + " ".join(missing(teach)) if not ready_to_play(teach) else
-                       "MIRROR's turn" if player.suggest is not None else "Your turn: place an X"))
+                       f"MIRROR's turn: MOVE {xc.xo_ai.coord(player.suggest)}" if player.suggest is not None
+                       else "Your turn: place an X"))
 
         flags, angles = robot.update(hand, now)
         seq += 1

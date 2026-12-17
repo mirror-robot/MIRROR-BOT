@@ -24,7 +24,7 @@ import xo_ai  # noqa: E402
 CALIBRATION = Path(__file__).parent / "board_calibration.json"
 SIDE = 300                      # the flattened board is SIDE x SIDE pixels
 CELL = SIDE // 3
-STABLE_FRAMES = 10              # a reading must repeat this many frames to count
+STABLE_FRAMES = 5             # a reading must repeat this many frames to count
 NAMES = ["top left", "top middle", "top right", "middle left", "centre", "middle right",
          "bottom left", "bottom middle", "bottom right"]
 HUMAN, BOT = "X", "O"
@@ -62,6 +62,22 @@ def read_cells(cv2, np, flat):
     return board
 
 
+def round_blob(cv2, np, dark):
+    """True when the dark pixels of a square form one round blob: the black O ring (measured
+    circularity 0.81-0.84, fill 0.76). A hand, an arm or a shadow is ragged (0.18-0.38, 0.39-0.59)."""
+    import math
+    found, _ = cv2.findContours(dark.astype(np.uint8) * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not found:
+        return False
+    blob = max(found, key=cv2.contourArea)
+    area, length = cv2.contourArea(blob), cv2.arcLength(blob, True)
+    if area < 0.05 * dark.size or length == 0:
+        return False
+    x, y, w, h = cv2.boundingRect(blob)
+    return (4 * math.pi * area / (length * length) >= 0.55 and area / (w * h) >= 0.62
+            and min(w, h) / max(w, h) >= 0.7)
+
+
 def read_cells_pieces(cv2, np, flat):
     """9-character board for physical pieces on a coloured board: BLACK rings are O,
     WHITE crosses are X, the bare board (red) is empty."""
@@ -75,13 +91,31 @@ def read_cells_pieces(cv2, np, flat):
         for col in range(3):
             window = (slice(row * CELL + margin, (row + 1) * CELL - margin),
                       slice(col * CELL + margin, (col + 1) * CELL - margin))
-            if dark[window].mean() > 0.10:
+            if dark[window].mean() > 0.10 and round_blob(cv2, np, dark[window]):
                 board += "O"
             elif white[window].mean() > 0.06:
                 board += "X"
             else:
                 board += " "
     return board
+
+
+def covered_cells(cv2, np, flat, min_red=0.35):
+    """Squares where the red mat is mostly hidden: a hand, an arm or a shadow is over them, not a
+    piece (an empty square shows ~90% red, a piece leaves most of it visible). Their dark
+    pixels must NOT be read as O pieces."""
+    hsv = cv2.cvtColor(flat, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    red = ((h <= 6) | (h >= 165)) & (s >= 120) & (v >= 70)
+    margin = int(CELL * 0.12)
+    out = []
+    for i in range(9):
+        row, col = divmod(i, 3)
+        window = (slice(row * CELL + margin, (row + 1) * CELL - margin),
+                  slice(col * CELL + margin, (col + 1) * CELL - margin))
+        if red[window].mean() < min_red:
+            out.append(i)
+    return out
 
 
 def legal(board):
@@ -118,6 +152,9 @@ class Player:
             return None
         self.problem = ""
         old, self.board = self.board, reading
+        for i in range(9):                       # what the camera saw change: print it as RC
+            if old[i] == " " and reading[i] != " ":
+                print(f"SEEN {reading[i]} at {xo_ai.coord(i)}")
         if " " not in reading.replace("X", "").replace("O", "") and reading == " " * 9:
             self.over, self.suggest = False, None
             return "New game. Your funeral. You go first."
@@ -139,6 +176,7 @@ class Player:
             self.suggest = (random.choice(empty) if random.random() < self.mistakes
                             else xo_ai.best_move(reading, BOT))
             self.told_at = now
+            print(f"MOVE {xo_ai.coord(self.suggest)}")
             return (said + " " if said else "") + f"Draw my O in the {NAMES[self.suggest]}."
         return said
 
