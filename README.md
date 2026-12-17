@@ -31,6 +31,31 @@ that the controller reports the applied command.
 The proposed follower interfaces are `/follower/joint_commands` and
 `/follower/status`. Confirm physical movement separately on the bench.
 
+## Pi Learn/Repeat trial
+
+The current UDP trial keeps the Leader's six signed centidegree deltas and
+lets the Pi forward or replay them. The configured endpoints are Leader
+`192.168.1.10:5006` → Pi `:5005` and Pi → Follower `192.168.1.9:5007`.
+
+From the repository root on the Pi:
+
+```text
+python3 leader_udp_test.py monitor
+python3 leader_udp_test.py learn --name first_motion
+# Move the Leader, then press Ctrl+C to save motions/first_motion.json.
+python3 leader_udp_test.py repeat --name first_motion
+```
+
+`monitor` is also the default when no subcommand is supplied. During Learn,
+valid packets continue to reach the Follower immediately. Repeat uses the
+recorded timing and generates new packet sequence numbers, so it does not
+replay the Leader's old sequence values. Restart the Follower before the
+first trial if it still has a previous sequence state.
+
+Motion files contain the six joint names and samples with elapsed milliseconds
+(`t_ms`) plus signed centidegree deltas (`deltas`). Runtime recordings are
+ignored by Git.
+
 ## Before opening a pull request
 
 - Record the Raspberry Pi model, ROS 2 distribution, build steps, and launch command.

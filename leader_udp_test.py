@@ -1,50 +1,264 @@
+import argparse
+import json
+import os
+import re
 import socket
 import struct
+import tempfile
 import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, Optional, Sequence, Tuple
 
 
 # version, flags, sequence, reserved, six int16 centidegree deltas, reserved
 MOTION = struct.Struct("<BBHH6hI")
+PROTOCOL_VERSION = 3
+MOTION_FLAGS = 1
 JOINTS = ("Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper")
-FOLLOWER = ("192.168.1.9", 5007)
+LEADER_ENDPOINT = ("192.168.1.10", 5006)
+PI_LISTEN_ENDPOINT = ("0.0.0.0", 5005)
+FOLLOWER_ENDPOINT = ("192.168.1.9", 5007)
+MOTIONS_DIR = Path(__file__).resolve().parent / "motions"
+MOTION_FORMAT = 1
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+@dataclass(frozen=True)
+class MotionPacket:
+    sequence: int
+    deltas: tuple[int, ...]
+
+
+class SequenceGenerator:
+    def __init__(self, initial: Optional[int] = None) -> None:
+        if initial is None:
+            initial = int(time.monotonic() * 20) & 0xFFFF
+        self._next = initial & 0xFFFF
+
+    def next(self) -> int:
+        value = self._next
+        self._next = (self._next + 1) & 0xFFFF
+        return value
+
+
+def build_motion_packet(sequence: int, deltas: Sequence[int]) -> bytes:
+    if len(deltas) != len(JOINTS):
+        raise ValueError("a motion packet requires six joint deltas")
+    if not all(-32768 <= int(delta) <= 32767 for delta in deltas):
+        raise ValueError("joint deltas must fit in signed int16")
+    return MOTION.pack(
+        PROTOCOL_VERSION,
+        MOTION_FLAGS,
+        sequence & 0xFFFF,
+        0,
+        *(int(delta) for delta in deltas),
+        0,
+    )
+
+
+def decode_motion_packet(
+    packet: bytes, sender: Optional[tuple[str, int]] = None
+) -> Optional[MotionPacket]:
+    if sender is not None and sender != LEADER_ENDPOINT:
+        return None
+    if len(packet) != MOTION.size:
+        return None
+
+    version, flags, sequence, _reserved, *values = MOTION.unpack(packet)
+    if version != PROTOCOL_VERSION or flags != MOTION_FLAGS:
+        return None
+    return MotionPacket(sequence, tuple(values[: len(JOINTS)]))
+
+
+def format_deltas(deltas: Iterable[int]) -> str:
+    return " | ".join(
+        f"{joint} {delta / 100:+.2f} deg"
+        for joint, delta in zip(JOINTS, deltas)
+    )
+
+
+def motion_path(name: str, motions_dir: Path = MOTIONS_DIR) -> Path:
+    if not SAFE_NAME.fullmatch(name):
+        raise ValueError("motion name may contain only letters, numbers, '_' and '-'")
+    return motions_dir / f"{name}.json"
+
+
+def _validate_samples(samples: object) -> list[dict[str, object]]:
+    if not isinstance(samples, list):
+        raise ValueError("motion samples must be a list")
+
+    validated: list[dict[str, object]] = []
+    previous_time = -1
+    for sample in samples:
+        if not isinstance(sample, dict):
+            raise ValueError("each motion sample must be an object")
+        timestamp = sample.get("t_ms")
+        deltas = sample.get("deltas")
+        if (
+            isinstance(timestamp, bool)
+            or not isinstance(timestamp, int)
+            or timestamp < 0
+            or timestamp < previous_time
+        ):
+            raise ValueError("sample times must be non-negative and non-decreasing")
+        if (
+            not isinstance(deltas, list)
+            or len(deltas) != len(JOINTS)
+            or any(
+                isinstance(delta, bool)
+                or not isinstance(delta, int)
+                or not -32768 <= delta <= 32767
+                for delta in deltas
+            )
+        ):
+            raise ValueError("each sample must contain six signed int16 deltas")
+        validated.append({"t_ms": timestamp, "deltas": deltas[:]})
+        previous_time = timestamp
+    return validated
+
+
+def save_motion(path: Path, samples: object) -> None:
+    validated = _validate_samples(samples)
+    payload = {
+        "format": MOTION_FORMAT,
+        "joints": list(JOINTS),
+        "samples": validated,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as temporary:
+            json.dump(payload, temporary, indent=2)
+            temporary.write("\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def load_motion(path: Path) -> list[dict[str, object]]:
+    try:
+        with path.open(encoding="utf-8") as motion_file:
+            payload = json.load(motion_file)
+    except FileNotFoundError as error:
+        raise ValueError(f"motion file not found: {path}") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"invalid motion JSON: {path}") from error
+
+    if not isinstance(payload, dict):
+        raise ValueError("motion file must contain an object")
+    if payload.get("format") != MOTION_FORMAT:
+        raise ValueError("unsupported motion format")
+    if payload.get("joints") != list(JOINTS):
+        raise ValueError("motion joints do not match the six-joint controller")
+    return _validate_samples(payload.get("samples"))
+
+
+def receive_motion(sock: socket.socket) -> Optional[Tuple[bytes, MotionPacket]]:
+    packet, sender = sock.recvfrom(256)
+    decoded = decode_motion_packet(packet, sender)
+    if decoded is None:
+        return None
+    return packet, decoded
+
+
+def monitor(sock: socket.socket, record: Optional[list[dict[str, object]]] = None) -> None:
+    print("Waiting for raw angles from the Leader ESP32 on UDP port 5005...")
+    last_print = 0.0
+    started_at: Optional[float] = None
+
+    while True:
+        received = receive_motion(sock)
+        if received is None:
+            continue
+        packet, decoded = received
+        sock.sendto(packet, FOLLOWER_ENDPOINT)
+
+        if record is not None:
+            now = time.monotonic()
+            if started_at is None:
+                started_at = now
+            record.append(
+                {
+                    "t_ms": round((now - started_at) * 1000),
+                    "deltas": list(decoded.deltas),
+                }
+            )
+
+        now = time.monotonic()
+        if now - last_print < 0.25:
+            continue
+        print(f"seq={decoded.sequence} | {format_deltas(decoded.deltas)}")
+        last_print = now
+
+
+def learn(sock: socket.socket, path: Path) -> None:
+    samples: list[dict[str, object]] = []
+    print(f"Learning motion into {path}; press Ctrl+C to save and stop.")
+    try:
+        monitor(sock, samples)
+    except KeyboardInterrupt:
+        if not samples:
+            print("No valid Leader packets received; motion was not saved.")
+            return
+        save_motion(path, samples)
+        print(f"Saved {len(samples)} samples to {path}")
+
+
+def repeat(sock: socket.socket, path: Path) -> None:
+    samples = load_motion(path)
+    if not samples:
+        raise ValueError("motion file contains no samples")
+
+    sequence = SequenceGenerator()
+    started_at = time.monotonic()
+    for index, sample in enumerate(samples):
+        target_time = started_at + int(sample["t_ms"]) / 1000
+        remaining = target_time - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        packet = build_motion_packet(sequence.next(), sample["deltas"])
+        sock.sendto(packet, FOLLOWER_ENDPOINT)
+        if index == 0 or index == len(samples) - 1 or index % 20 == 0:
+            print(f"replay {index + 1}/{len(samples)}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Pi controller for Leader/Follower motion")
+    subparsers = parser.add_subparsers(dest="command")
+
+    subparsers.add_parser("monitor", help="forward and display live Leader packets")
+    learn_parser = subparsers.add_parser("learn", help="forward and record live motion")
+    learn_parser.add_argument("--name", required=True, help="motion name")
+    repeat_parser = subparsers.add_parser("repeat", help="replay a saved motion")
+    repeat_parser.add_argument("--name", required=True, help="motion name")
+    return parser.parse_args()
 
 
 def main() -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind(("0.0.0.0", 5005))
-        print("Waiting for raw angles from the Leader ESP32 on UDP port 5005...")
+    args = parse_args()
+    command = args.command or "monitor"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            if command == "repeat":
+                repeat(sock, motion_path(args.name))
+                return
 
-        leader = None
-        last_print = 0.0
-
-        while True:
-            packet, sender = sock.recvfrom(256)
-            if len(packet) != MOTION.size:
-                continue
-
-            version, flags, sequence, _reserved, *values = MOTION.unpack(packet)
-            if version != 3 or flags != 1:
-                continue
-
-            # Forward the validated motion packet unchanged to the follower.
-            sock.sendto(packet, FOLLOWER)
-
-            if sender != leader:
-                leader = sender
-                print(f"Leader found at {sender[0]}:{sender[1]}")
-                print(f"Forwarding motion packets to {FOLLOWER[0]}:{FOLLOWER[1]}")
-
-            now = time.monotonic()
-            if now - last_print < 0.25:
-                continue
-
-            deltas = values[:6]
-            text = " | ".join(
-                f"{joint} {delta / 100:+.2f} deg"
-                for joint, delta in zip(JOINTS, deltas)
-            )
-            print(f"seq={sequence} | {text}")
-            last_print = now
+            sock.bind(PI_LISTEN_ENDPOINT)
+            if command == "learn":
+                learn(sock, motion_path(args.name))
+            else:
+                monitor(sock)
+    except ValueError as error:
+        raise SystemExit(f"Motion error: {error}") from error
 
 
 if __name__ == "__main__":
