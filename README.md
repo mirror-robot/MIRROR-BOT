@@ -56,6 +56,37 @@ Motion files contain the six joint names and samples with elapsed milliseconds
 (`t_ms`) plus signed centidegree deltas (`deltas`). Runtime recordings are
 ignored by Git.
 
+## X-O calibrated positions
+
+The calibrated X-O positions are stored as Pi motion files:
+
+```text
+motions/xo_square_0.json through motions/xo_square_8.json
+motions/xo_pick.json
+```
+
+They preserve the original pulse-width calibration in `source_pulses_us` and
+store the equivalent signed deltas used by the current Follower firmware.
+The `lift` position is intentionally not included yet.
+
+To send one calibrated square position from the Pi:
+
+```text
+python3 leader_udp_test.py repeat --name xo_square_0
+python3 leader_udp_test.py repeat --name xo_square_1
+python3 leader_udp_test.py repeat --name xo_square_8
+```
+
+To send the pickup position:
+
+```text
+python3 leader_udp_test.py repeat --name xo_pick
+```
+
+These are single target poses. The servo moves toward each target using its
+own motion behavior; a future X-O controller can add timed intermediate
+samples for coordinated multi-pose trajectories.
+
 ## Before opening a pull request
 
 - Record the Raspberry Pi model, ROS 2 distribution, build steps, and launch command.
