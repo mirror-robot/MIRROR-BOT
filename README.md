@@ -113,3 +113,19 @@ samples for coordinated multi-pose trajectories.
 - Verify that only one motion mode is active and the rover stays stopped
   during arm modes.
 - Attach test results and link any matching firmware pull requests.
+
+## Laptop -> Pi TCP control (X-O)
+
+`raspi_xo_server.py` runs on the Pi (192.168.1.11, port 5050). It moves the Follower with UDP motion packets
+(smooth, one packet every 20 ms) and runs the tic-tac-toe model. `xo_pi_client.py` runs on the laptop.
+
+```text
+Pi:      python3 raspi_xo_server.py            # add --dry to test without moving the arm
+Laptop:  python xo_pi_client.py check          # tests every link and says what to fix
+         python xo_pi_client.py home           # then: pick, sq 4, play 4, seq xo_home xo_pick ...
+         python xo_pi_client.py playai "XO..X...."   # the Pi's model picks the O move and the arm plays it
+```
+
+`PLAY n` = pick a piece, close the gripper, go via home, move over square n, release, go home.
+Squares are the arm's numbering 0-8 (0 = cell 11 ... 8 = cell 33); `PLAYAI` maps board cells to arm squares.
+Commands answer when the arm has arrived, so the next command continues from where it is. `STOP` aborts.
