@@ -65,8 +65,9 @@ motions/xo_square_0.json through motions/xo_square_8.json
 motions/xo_pick.json
 ```
 
-They preserve the original pulse-width calibration in `source_pulses_us` and
-store the equivalent signed deltas used by the current Follower firmware.
+Each file stores one target pose in `source_pulses_us`. The Pi converts those
+pulses to signed deltas when the file is sent, so you can edit the pulse values
+directly without recalculating the deltas manually.
 The `lift` position is intentionally not included yet.
 
 The current Follower home pulse calibration is `[1998, 2471, 2780, 2780,

@@ -8,8 +8,8 @@ constexpr char WIFI_SSID[] = "WE 2026";
 constexpr char WIFI_PASSWORD[] = "P@ssw0rd";
 
 // Change these only if the follower ESP32 is wired differently.
-constexpr int SDA_PIN = 22;
-constexpr int SCL_PIN = 21;
+constexpr int SDA_PIN = 21;
+constexpr int SCL_PIN = 22;
 constexpr uint32_t I2C_HZ = 100000;
 
 const IPAddress PI_IP(192, 168, 1, 11);
@@ -20,22 +20,25 @@ constexpr uint8_t MOTION = 0x01;
 constexpr size_t JOINT_COUNT = 6;
 constexpr uint32_t PACKET_TIMEOUT_MS = 500;
 
-// MG995R servos are driven at 50 Hz. Confirm the real safe pulse limits on
-// the assembled arm before allowing the full 0..180 degree range.
+// MG995R servos are driven at 50 Hz. These are the calibrated pulse values
+// for the current follower home pose. Verify the mechanical safe range before
+// operating the assembled arm.
 constexpr uint16_t SERVO_MIN_US = 500;
-constexpr uint16_t SERVO_MAX_US = 2500;
+constexpr uint16_t SERVO_MAX_US = 3000;
 constexpr uint16_t SERVO_PERIOD_US = 20000;
+constexpr float PULSE_US_PER_DEGREE = 2000.0f / 180.0f;
 
 const char *const JOINT_NAMES[JOINT_COUNT] = {
     "Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper"};
 
-// Follower starting positions, in degrees, for PCA9685 channels 0..5.
-// These are the offsets supplied for the current mechanical assembly.
-const float HOME_ANGLE_DEG[JOINT_COUNT] = {
-    117.0f, 155.0f, 180.0f, 180.0f, 65.0f, 90.0f};
+// Follower home pulse widths, in microseconds, for PCA9685 channels 0..5.
+// These are the latest calibration values supplied for the assembly.
+const uint16_t HOME_PULSE_US[JOINT_COUNT] = {
+    1998, 2471, 2780, 2780, 1358, 1667};
 
 // Set an entry to -1 when that follower joint moves opposite to the Leader.
-const int8_t DIRECTION[JOINT_COUNT] = {1, 1, 1, 1, 1, 1};
+// Elbow and Forearm are mechanically reversed on the follower arm.
+const int8_t DIRECTION[JOINT_COUNT] = {1, 1, -1, -1, 1, 1};
 
 // Conservative software limits. Refine these after mechanical testing.
 const float MIN_ANGLE_DEG[JOINT_COUNT] = {0, 0, 0, 0, 0, 0};
@@ -68,32 +71,34 @@ bool isNewerSequence(uint16_t sequence) {
   return int16_t(sequence - lastSequence) > 0;
 }
 
-uint16_t pulseTicksFromDegrees(float degrees) {
-  degrees = constrain(degrees, 0.0f, 180.0f);
-  const float pulseUs = SERVO_MIN_US +
-                        (degrees / 180.0f) * (SERVO_MAX_US - SERVO_MIN_US);
+uint16_t pulseTicksFromMicroseconds(float pulseUs) {
+  pulseUs = constrain(pulseUs, float(SERVO_MIN_US), float(SERVO_MAX_US));
   return uint16_t((pulseUs * 4096.0f) / SERVO_PERIOD_US + 0.5f);
 }
 
-void writeServoAngle(uint8_t channel, float degrees) {
+void writeServoPulse(uint8_t channel, float pulseUs) {
   if (!pcaReady) return;
 
-  degrees = constrain(degrees, MIN_ANGLE_DEG[channel], MAX_ANGLE_DEG[channel]);
-  commandedAngles[channel] = degrees;
-  pwm.setPWM(channel, 0, pulseTicksFromDegrees(degrees));
+  pulseUs = constrain(pulseUs, float(SERVO_MIN_US), float(SERVO_MAX_US));
+  commandedAngles[channel] =
+      (pulseUs - SERVO_MIN_US) * 180.0f / (SERVO_MAX_US - SERVO_MIN_US);
+  pwm.setPWM(channel, 0, pulseTicksFromMicroseconds(pulseUs));
 }
 
 void moveToHome() {
   for (uint8_t channel = 0; channel < JOINT_COUNT; ++channel) {
-    writeServoAngle(channel, HOME_ANGLE_DEG[channel]);
+    writeServoPulse(channel, HOME_PULSE_US[channel]);
   }
 }
 
 void printTargets() {
   Serial.printf("seq=%u", unsigned(lastSequence));
   for (size_t i = 0; i < JOINT_COUNT; ++i) {
-    Serial.printf(" | %s delta=%+0.2f target=%0.2f deg", JOINT_NAMES[i],
-                  deltas[i] / 100.0f, commandedAngles[i]);
+    const float targetPulse = HOME_PULSE_US[i] +
+                              DIRECTION[i] * (deltas[i] / 100.0f) *
+                                  PULSE_US_PER_DEGREE;
+    Serial.printf(" | %s delta=%+0.2f target=%0.0f us", JOINT_NAMES[i],
+                  deltas[i] / 100.0f, targetPulse);
   }
   Serial.println();
 }
@@ -106,9 +111,10 @@ void stopFollowerSafely() {
 void applyFollowerTargets() {
   for (uint8_t channel = 0; channel < JOINT_COUNT; ++channel) {
     const float deltaDegrees = deltas[channel] / 100.0f;
-    const float target = HOME_ANGLE_DEG[channel] +
-                         DIRECTION[channel] * deltaDegrees;
-    writeServoAngle(channel, target);
+    const float targetPulse = HOME_PULSE_US[channel] +
+                              DIRECTION[channel] * deltaDegrees *
+                                  PULSE_US_PER_DEGREE;
+    writeServoPulse(channel, targetPulse);
   }
 }
 

@@ -47,6 +47,33 @@ class PacketTests(unittest.TestCase):
 
 
 class MotionFileTests(unittest.TestCase):
+    def test_pulse_targets_convert_to_signed_deltas(self):
+        pulses = [1912, 882, 1620, 852, 1297, 1107]
+
+        self.assertEqual(
+            controller.pulse_targets_to_deltas(pulses),
+            (-774, -14301, 10440, 17352, -549, -5040),
+        )
+
+    def test_pulse_calibrated_file_uses_pulses_over_stale_deltas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "calibrated.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "format": 1,
+                        "joints": list(controller.JOINTS),
+                        "source_pulses_us": [1912, 882, 1620, 852, 1297, 1107],
+                        "samples": [{"t_ms": 0, "deltas": [0] * 6}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            loaded = controller.load_motion(path)
+
+        self.assertEqual(loaded[0]["deltas"], [-774, -14301, 10440, 17352, -549, -5040])
+
     def test_motion_file_round_trip_preserves_timing_and_negative_values(self):
         samples = [
             {"t_ms": 0, "deltas": [0, -10, 20, -30, 40, -50]},

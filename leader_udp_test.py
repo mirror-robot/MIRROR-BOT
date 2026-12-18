@@ -16,6 +16,9 @@ MOTION = struct.Struct("<BBHH6hI")
 PROTOCOL_VERSION = 3
 MOTION_FLAGS = 1
 JOINTS = ("Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper")
+HOME_PULSE_US = (1998, 2471, 2780, 2780, 1358, 1667)
+PULSE_US_PER_DEGREE = 2000.0 / 180.0
+DIRECTION = (1, 1, -1, -1, 1, 1)
 LEADER_ENDPOINT = ("192.168.1.10", 5006)
 PI_LISTEN_ENDPOINT = ("0.0.0.0", 5005)
 FOLLOWER_ENDPOINT = ("192.168.1.9", 5007)
@@ -82,6 +85,18 @@ def motion_path(name: str, motions_dir: Path = MOTIONS_DIR) -> Path:
     if not SAFE_NAME.fullmatch(name):
         raise ValueError("motion name may contain only letters, numbers, '_' and '-'")
     return motions_dir / f"{name}.json"
+
+
+def pulse_targets_to_deltas(pulses: Sequence[int]) -> tuple[int, ...]:
+    if len(pulses) != len(JOINTS):
+        raise ValueError("a pulse target requires six joint values")
+    if not all(isinstance(pulse, int) and not isinstance(pulse, bool) for pulse in pulses):
+        raise ValueError("pulse targets must be integer microsecond values")
+
+    return tuple(
+        round((pulse - home) * 100.0 / PULSE_US_PER_DEGREE) * direction
+        for pulse, home, direction in zip(pulses, HOME_PULSE_US, DIRECTION)
+    )
 
 
 def _validate_samples(samples: object) -> list[dict[str, object]]:
@@ -159,7 +174,21 @@ def load_motion(path: Path) -> list[dict[str, object]]:
         raise ValueError("unsupported motion format")
     if payload.get("joints") != list(JOINTS):
         raise ValueError("motion joints do not match the six-joint controller")
-    return _validate_samples(payload.get("samples"))
+    samples = _validate_samples(payload.get("samples"))
+
+    # Calibrated pose files are authored in pulse widths. Convert them to the
+    # signed centidegree deltas expected by the UDP/follower protocol at send
+    # time, so editing source_pulses_us changes the commanded pose directly.
+    source_pulses = payload.get("source_pulses_us")
+    if source_pulses is not None:
+        if not isinstance(source_pulses, list):
+            raise ValueError("source_pulses_us must be a list")
+        if len(samples) != 1:
+            raise ValueError("pulse-calibrated motion files require one sample")
+        deltas = pulse_targets_to_deltas(source_pulses)
+        return [{"t_ms": samples[0]["t_ms"], "deltas": list(deltas)}]
+
+    return samples
 
 
 def receive_motion(sock: socket.socket) -> Optional[Tuple[bytes, MotionPacket]]:
