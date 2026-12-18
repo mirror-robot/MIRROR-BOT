@@ -25,14 +25,24 @@ const char* CHANNEL_NAMES[NUM_CHANNELS] = {
   "BASE", "SHOULDER", "ELBOW", "WRIST_PITCH", "WRIST_ROLL", "GRIPPER"
 };
 
-// --- HOME POSE ---
+// --- HOME POSE (parked here at boot, on "h", and after a finished game) ---
 const int HOME_PULSES_US[NUM_CHANNELS] = {
-  1998,   // BASE
-  2471,   // SHOULDER
+  1758,   // BASE
+  2451,   // SHOULDER
   2780,   // ELBOW
   2780,   // WRIST_PITCH
   1358,   // WRIST_ROLL
-  1667    // GRIPPER
+  1407    // GRIPPER
+};
+// --- INTERMEDIATE POSE: between the pick-up and the square, and where the arm waits after
+//     placing a piece (instead of going all the way home) ---
+const int MID_PULSES_US[NUM_CHANNELS] = {
+  1732,   // BASE
+  1202,   // SHOULDER
+  1360,   // ELBOW
+  812,    // WRIST_PITCH
+  1317,   // WRIST_ROLL
+  983     // GRIPPER
 };
 
 // --- SQUARE 11 ---
@@ -130,7 +140,7 @@ const int SQ33_PULSES_US[NUM_CHANNELS] = {
 // BEGIN GENERATED POSES  (written by laptop/xo_calibrate.py, "Write to firmware")
 // Hardcoded pick-up / lift / gripper / square poses. Used when the ESP32 flash holds nothing taught.
 const bool HARDCODED_PICK_OK = true;
-const int  PICK_PULSES_US[NUM_CHANNELS] = {2272, 782, 1620, 852, 1317, 983};
+const int  PICK_PULSES_US[NUM_CHANNELS] = {2272, 822, 1640, 852, 1317, 1083};
 const bool HARDCODED_LIFT_OK = false;
 const int  LIFT_DELTA_US[NUM_CHANNELS]  = {0, 0, 0, 0, 0, 0};
 const int  GRIP_OPEN_US   = 1107;
@@ -141,7 +151,7 @@ const int  GEN_SQ[9][NUM_CHANNELS] = {
   {1732, 882, 1620, 852, 1297, 1107},
   {1472, 882, 1620, 852, 1297, 1107},
   {1852, 942, 1720, 1132, 1277, 1107},
-  {1732, 962, 1720, 1072, 1277, 1107},
+  {1732, 842, 1600, 1052, 1277, 1107},
   {1512, 942, 1720, 1132, 1277, 1107},
   {1852, 662, 1240, 1052, 1277, 1107},
   {1712, 722, 1340, 1052, 1277, 1107},
@@ -327,6 +337,26 @@ void go_home() {
   Serial.println(">>> HOME reached.");
 }
 
+// Victory dance from HOME: sway the base, twist the wrist and flap the gripper. Only base,
+// wrist roll and gripper move, so the arm stays folded and clear of the board.
+void dance() {
+  if (!needBoard()) return;
+  Serial.println(">>> dance()");
+  moveToPose(HOME_PULSES_US, gripOpen);
+  for (int rep = 0; rep < 3; rep++) {
+    for (int side = -1; side <= 1; side += 2) {
+      int t[NUM_CHANNELS];
+      for (int i = 0; i < NUM_CHANNELS; i++) t[i] = HOME_PULSES_US[i];
+      t[CH_BASE]    = HOME_PULSES_US[CH_BASE] + side * 300;
+      t[CH_WRIST_R] = HOME_PULSES_US[CH_WRIST_R] - side * 400;
+      t[CH_GRIPPER] = (side < 0) ? gripOpen : gripClosed;
+      rampTo(t);
+    }
+  }
+  moveToPose(HOME_PULSES_US, gripOpen);
+  Serial.println(">>> DANCE done");
+}
+
 void go_square(int idx) {
   Serial.print(">>> go_square ");
   Serial.println(SQ_NAMES[idx]);
@@ -422,16 +452,16 @@ bool playSquare(int sq, int piece) {
 
   setGrip(pickGrip());
   if (hasLift) { abovePose(pick, up); moveToPoseSlow(up, pickGrip()); }
-  else         { moveToPose(HOME_PULSES_US, pickGrip()); }
+  else         { moveToPose(MID_PULSES_US, pickGrip()); }
   moveToPoseSlow(pick, pickGrip());   delay(100);
   setGrip(gripClosed);          delay(300);                       // grip the piece
   if (hasLift) { abovePose(pick, up); moveToPoseSlow(up, gripClosed); }
-  else         { moveToPose(HOME_PULSES_US, gripClosed); }
+  else         { moveToPose(MID_PULSES_US, gripClosed); }
   if (hasLift) { abovePose(sqp, up);  moveToPosePlace(up, gripClosed); }
   moveToPosePlace(sqp, gripClosed);  delay(100);
   setGrip(gripOpen);            delay(250);                       // let go
   if (hasLift) { abovePose(sqp, up);  moveToPosePlace(up, gripOpen); }
-  moveToPose(HOME_PULSES_US, gripOpen);
+  moveToPose(MID_PULSES_US, gripOpen);
   Serial.print(">>> PLACED "); Serial.println(SQ_NAMES[sq]);
   return true;
 }
@@ -444,14 +474,14 @@ void pickTest() {
   int up[NUM_CHANNELS];
   setGrip(pickGrip());
   if (hasLift) { abovePose(pick, up); moveToPoseSlow(up, pickGrip()); }
-  else         { moveToPose(HOME_PULSES_US, pickGrip()); }
+  else         { moveToPose(MID_PULSES_US, pickGrip()); }
   moveToPoseSlow(pick, pickGrip());   delay(100);
   setGrip(gripClosed);          delay(300);                       // grip the piece
   if (hasLift) { abovePose(pick, up); moveToPoseSlow(up, gripClosed); }
-  else         { moveToPose(HOME_PULSES_US, gripClosed); }
+  else         { moveToPose(MID_PULSES_US, gripClosed); }
   moveToPoseSlow(pick, gripClosed); delay(100);                       // put it back
   setGrip(gripOpen);            delay(250);
-  moveToPose(HOME_PULSES_US, gripOpen);
+  moveToPose(MID_PULSES_US, gripOpen);
   Serial.println(">>> PICKTEST done.");
 }
 
@@ -464,16 +494,16 @@ bool returnSquare(int sq) {
   int up[NUM_CHANNELS];
   setGrip(gripOpen);
   if (hasLift) { abovePose(sqp, up); moveToPosePlace(up, gripOpen); }
-  else         { moveToPose(HOME_PULSES_US, gripOpen); }
+  else         { moveToPose(MID_PULSES_US, gripOpen); }
   moveToPosePlace(sqp, gripOpen); delay(100);
   setGrip(gripClosed);            delay(300);                      // grip the piece on the square
   if (hasLift) { abovePose(sqp, up); moveToPosePlace(up, gripClosed); }
-  else         { moveToPose(HOME_PULSES_US, gripClosed); }
+  else         { moveToPose(MID_PULSES_US, gripClosed); }
   if (hasLift) { abovePose(pick, up); moveToPose(up, gripClosed); }
   moveToPoseSlow(pick, gripClosed); delay(100);                    // back to where the pieces are taken from
   setGrip(pickGrip());            delay(250);                      // let go
   if (hasLift) { abovePose(pick, up); moveToPoseSlow(up, pickGrip()); }
-  moveToPose(HOME_PULSES_US, gripOpen);
+  moveToPose(MID_PULSES_US, gripOpen);
   Serial.print(">>> RETURNED "); Serial.println(SQ_NAMES[sq]);
   return true;
 }
@@ -501,6 +531,7 @@ void handle(char* s) {
   if (!strcmp(c, "h")) { go_home(); printPose("Now at", curPulse); }
   else if (strlen(c) == 1 && c[0] >= '1' && c[0] <= '9') { go_square(c[0] - '1'); printPose("Now at", curPulse); }
   else if (!strcmp(c, "t")) { do_tour(); }
+  else if (!strcmp(c, "dance")) { dance(); printPose("Now at", curPulse); }
   else if (!strcmp(c, "o")) { if (needBoard()) { setGrip(gripOpen); Serial.println(">>> GRIPPER open reached."); } }
   else if (!strcmp(c, "c")) { if (needBoard()) { setGrip(gripClosed); Serial.println(">>> GRIPPER closed reached."); } }
   else if (!strcmp(c, "g") && nt >= 2) {

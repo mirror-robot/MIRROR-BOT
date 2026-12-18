@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 POSES_FILE = HERE / "xo_hardcoded_poses.json"
 SKETCH = HERE.parent / "firmware" / "Follower_arm" / "arduino" / "xo_squares" / "xo_squares.ino"
 NAMES = ["BASE", "SHOULDER", "ELBOW", "WRIST_PITCH", "WRIST_ROLL", "GRIPPER"]
-HOME = [1998, 2471, 2780, 2780, 1358, 1667]
+HOME = [1758, 2451, 2780, 2780, 1358, 1407]
 US_MIN, US_MAX = 500, 2900
 SQ_NAMES = ["11", "12", "13", "21", "22", "23", "31", "32", "33"]
 

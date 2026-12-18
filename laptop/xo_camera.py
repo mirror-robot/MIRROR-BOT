@@ -93,7 +93,7 @@ def read_cells_pieces(cv2, np, flat):
                       slice(col * CELL + margin, (col + 1) * CELL - margin))
             if dark[window].mean() > 0.10 and round_blob(cv2, np, dark[window]):
                 board += "O"
-            elif white[window].mean() > 0.06:
+            elif white[window].mean() > 0.15:      # glare on the far squares reaches 0.08; a real X is ~0.30
                 board += "X"
             else:
                 board += " "
@@ -106,7 +106,7 @@ def covered_cells(cv2, np, flat, min_red=0.35):
     pixels must NOT be read as O pieces."""
     hsv = cv2.cvtColor(flat, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    red = ((h <= 6) | (h >= 165)) & (s >= 120) & (v >= 70)
+    red = ((h <= 8) | (h >= 160)) & (s >= 60) & (v >= 70)   # glare washes the far squares to S~95
     margin = int(CELL * 0.12)
     out = []
     for i in range(9):

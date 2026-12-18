@@ -201,6 +201,19 @@ class Arm:
         finally:
             self.busy = False
 
+    def dance(self):
+        self.busy, self.error = True, ""
+        threading.Thread(target=self._dance, daemon=True).start()
+
+    def _dance(self):
+        try:
+            if not self._send("dance", "DANCE done", 90):
+                self.error = self.error or "the arm did not finish the dance"
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            self.busy = False
+
     def home(self):
         self.busy = True
         threading.Thread(target=self._run, args=(None, 0, 1), daemon=True).start()
@@ -311,6 +324,7 @@ def main():
         arm.hover(map_sel)
 
     lost = 0
+    parked = False                               # the arm goes HOME once when a game ends
     while True:
         ok, frame = camera.read()
         if not ok:
@@ -322,6 +336,16 @@ def main():
             continue
         lost = 0
         shown = frame.copy()
+        if not game.over:
+            parked = False
+        elif started and not arm.busy and not parked:
+            parked = True
+            if game.result.startswith("Three in a row") and not args.no_grip:
+                print("The arm won: dance!")
+                arm.dance()
+            else:
+                print("Game over: the arm goes home.")
+                arm.home()
         status, covered = "", []
         if corners is None:
             for p in picking:
@@ -331,8 +355,8 @@ def main():
         else:
             flat, matrix = xc.flatten(cv2, np, frame, corners)
             covered = xc.covered_cells(cv2, np, flat)
-            if arm.busy or covered:
-                history.clear()                      # the arm or a hand hides the board
+            if arm.busy:
+                history.clear()                      # the arm hides the board
             else:
                 history.append(xc.read_cells_pieces(cv2, np, flat))
             if (args.auto and started and not arm.busy and not game.over and len(history) == xc.STABLE_FRAMES
@@ -370,8 +394,6 @@ def main():
                 status = "MIRROR is moving..."
             elif arm.error:
                 status = "Arm problem: " + arm.error
-            elif covered:
-                status = "Hand over the board: " + " ".join(xo_ai.coord(i) for i in covered) + ". Take it away."
             elif game.over:
                 status = game.result + "  (clear the X pieces, or press N)"
             else:
