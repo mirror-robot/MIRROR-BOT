@@ -1,0 +1,9 @@
+saved C:\Users\Mizo\OneDrive - Arab Academy for Science and Technology\Desktop\COMPARE TOOL\MIRROR-BOT\hardware\simulink\mirror_power.slx
+polarity ok (flipSource=0 flipLoad=0)
+A  All 6 servos at once, no capacitor               Vmin=4.87 V  Ipeak=15.0 A  below 4.8 V for 0 ms
+B  All 6 at once, 2200 uF                           Vmin=4.87 V  Ipeak=15.0 A  below 4.8 V for 0 ms
+C  Staggered 400 ms, no capacitor                   Vmin=5.70 V  Ipeak=4.0 A  below 4.8 V for 0 ms
+D  Staggered 400 ms, 2200 uF (our design)           Vmin=5.70 V  Ipeak=4.0 A  below 4.8 V for 0 ms
+E  All 6 at once, 2200 uF, thin wire (150 mOhm)     Vmin=3.07 V  Ipeak=15.0 A  below 4.8 V for 41 ms
+stage: diagram picture
+stage: plotting

@@ -18,6 +18,12 @@ MOTION_FLAGS = 1
 JOINTS = ("Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper")
 HOME_PULSE_US = (1998, 2471, 2780, 2780, 1358, 1667)
 PULSE_US_PER_DEGREE = 2000.0 / 180.0
+# The X-O calibration (xo_squares.ino / xo_calibrate.py) stores "microseconds" in its own time base:
+# 5.43 us per PCA9685 tick. The Follower sketch writes real microseconds (20000 / 4096 = 4.8828 us per
+# tick). The same number therefore lands ~11% further on the Follower. Convert before using a pulse.
+XO_US_PER_TICK = 5.43
+FOLLOWER_US_PER_TICK = 20000.0 / 4096.0
+XO_TO_FOLLOWER_US = FOLLOWER_US_PER_TICK / XO_US_PER_TICK
 DIRECTION = (1, 1, -1, -1, 1, 1)
 LEADER_ENDPOINT = ("192.168.1.10", 5006)
 PI_LISTEN_ENDPOINT = ("0.0.0.0", 5005)
@@ -93,8 +99,9 @@ def pulse_targets_to_deltas(pulses: Sequence[int]) -> tuple[int, ...]:
     if not all(isinstance(pulse, int) and not isinstance(pulse, bool) for pulse in pulses):
         raise ValueError("pulse targets must be integer microsecond values")
 
+    # pulses are X-O calibration values; HOME_PULSE_US is what the Follower firmware itself uses
     return tuple(
-        round((pulse - home) * 100.0 / PULSE_US_PER_DEGREE) * direction
+        round((pulse * XO_TO_FOLLOWER_US - home) * 100.0 / PULSE_US_PER_DEGREE) * direction
         for pulse, home, direction in zip(pulses, HOME_PULSE_US, DIRECTION)
     )
 
