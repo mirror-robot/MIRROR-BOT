@@ -1,3 +1,5 @@
 # Learn/Repeat recordings are runtime calibration data, not source files.
 /motions/*.json
 /motions/.*.tmp
+# the X-O poses are source files (rebuilt by make_xo_motions.py)
+!/motions/xo_*.json
