@@ -12,9 +12,10 @@ has arrived, so the next command continues from where the arm is:
 
     PING                      -> OK PONG
     STATUS                    -> OK {json: pose, busy, follower ping, motion files ...}
-    HOME | PICK               -> move there
+    HOME | PICK | MID         -> move there (MID = the intermediate pose between pick-up and square)
+    DANCE                     -> victory dance, ends at HOME
     SQ <0-8>                  -> move over arm square 0-8 (0 = cell 11 ... 8 = cell 33)
-    PLAY <0-8>                -> pick a piece, carry it to the square, release, go home
+    PLAY <0-8>                -> pick a piece, carry it to the square, release, wait at MID
     SEQ <pose> <pose> ...     -> chain of poses: xo_home xo_pick xo_square_4 ...
     AI <9 chars>              -> OK <cell 0-8> : the model's O move for a board (X, O or '.' / space)
     PLAYAI <9 chars>          -> compute the O move, then PLAY it (board cell -> arm square mapping applied)
@@ -39,7 +40,7 @@ import leader_udp_test as L
 PORT = 5050
 STEP_S = 0.02                       # one packet every 20 ms while moving
 GRIP_CLOSED_US = 1359               # gripper pulse when holding a piece (X-O calibration)
-HOME_NAME, PICK_NAME = "xo_home", "xo_pick"
+HOME_NAME, PICK_NAME, MID_NAME = "xo_home", "xo_pick", "xo_mid"
 
 
 # ----------------------------------------------------------------------------- the model (minimax)
@@ -117,7 +118,7 @@ class Arm:
         return list(L.pulse_targets_to_deltas(pulses))
 
     def missing_files(self):
-        names = [HOME_NAME, PICK_NAME] + [f"xo_square_{i}" for i in range(9)]
+        names = [HOME_NAME, PICK_NAME, MID_NAME] + [f"xo_square_{i}" for i in range(9)]
         return [n for n in names if not L.motion_path(n, self.motions_dir).exists()]
 
     # -- movement
@@ -159,11 +160,25 @@ class Arm:
         return [
             (PICK_NAME, self.target(PICK_NAME), 0.4),                          # over the piece, gripper open
             ("grip", self.target(PICK_NAME, GRIP_CLOSED_US), 0.5),             # close on it
-            (HOME_NAME + "+grip", self.target(HOME_NAME, GRIP_CLOSED_US), 0.2),  # no lift pose: via home
+            (MID_NAME + "+grip", self.target(MID_NAME, GRIP_CLOSED_US), 0.2),  # via the intermediate pose
             (sq + "+grip", self.target(sq, GRIP_CLOSED_US), 0.4),              # over the square, holding
             (sq, self.target(sq), 0.5),                                        # release
-            (HOME_NAME, self.target(HOME_NAME), 0.2),
+            (MID_NAME, self.target(MID_NAME), 0.2),                            # wait at the intermediate pose
         ]
+
+    def dance_plan(self):
+        """Victory dance, like xo_squares.ino: sway the base, twist the wrist, flap the gripper."""
+        home = self.pulses(HOME_NAME)
+        plan = [(HOME_NAME, self.target(HOME_NAME), 0.2)]
+        for _ in range(3):
+            for side in (-1, 1):
+                pulses = list(home)
+                pulses[0] += side * 300
+                pulses[4] -= side * 400
+                pulses[5] = 1107 if side < 0 else GRIP_CLOSED_US
+                plan.append(("dance", list(L.pulse_targets_to_deltas(pulses)), 0.1))
+        plan.append((HOME_NAME, self.target(HOME_NAME), 0.0))
+        return plan
 
     # -- checks
     def follower_ping(self):
@@ -195,10 +210,12 @@ def handle_line(arm, line):
         if cmd == "STOP":
             arm.abort.set()
             return "OK STOPPED"
-        if cmd in ("HOME", "PICK"):
-            name = HOME_NAME if cmd == "HOME" else PICK_NAME
+        if cmd in ("HOME", "PICK", "MID"):
+            name = {"HOME": HOME_NAME, "PICK": PICK_NAME, "MID": MID_NAME}[cmd]
             ok = arm.run([(name, arm.target(name), 0.0)])
             return f"OK {name}" if ok else "ERR stopped"
+        if cmd == "DANCE":
+            return "OK DANCE done" if arm.run(arm.dance_plan()) else "ERR stopped"
         if cmd == "SQ":
             square = int(args[0])
             if not 0 <= square <= 8:

@@ -77,11 +77,20 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.ask("PLAY 2"), "OK PLACED 2")
         packets = self.drain()
         last = list(self.deltas_of(packets[-1]))
-        self.assertEqual(last, self.arm.target("xo_home"))
+        self.assertEqual(last, self.arm.target("xo_mid"))
         # the gripper (joint 5) reached the closed value while carrying
         grips = [self.deltas_of(p)[5] for p in packets]
         closed = self.arm.target(S.PICK_NAME, S.GRIP_CLOSED_US)[5]
         self.assertIn(closed, grips)
+
+    def test_dance_sways_and_ends_at_home(self):
+        self.ask("HOME")
+        self.drain()
+        self.assertEqual(self.ask("DANCE"), "OK DANCE done")
+        packets = self.drain()
+        bases = {self.deltas_of(p)[0] for p in packets}
+        self.assertGreater(max(bases) - min(bases), 4000)       # swung left and right
+        self.assertEqual(list(self.deltas_of(packets[-1])), self.arm.target("xo_home"))
 
     def test_model_never_loses_and_takes_a_win(self):
         self.assertEqual(self.ask("AI OO.XX....").split()[1], "2")      # O wins at cell 2
@@ -103,7 +112,7 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(self.ask("SQ x").startswith("ERR"))
         self.assertTrue(self.ask("AI XXX").startswith("ERR"))
         self.assertTrue(self.ask("AI XXXXXXXXX").startswith("ERR"))
-        self.assertTrue(self.ask("DANCE").startswith("ERR"))
+        self.assertTrue(self.ask("FLY").startswith("ERR"))
         self.assertTrue(self.ask("SEQ nonexistent").startswith("ERR"))
 
     def test_stop_aborts_a_long_move(self):

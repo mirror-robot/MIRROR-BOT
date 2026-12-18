@@ -1,6 +1,32 @@
 {
   "format": 1,
-  "joints": ["Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper"],
-  "source_pulses_us": [2272, 782, 1620, 852, 1317, 983],
-  "samples": [{"t_ms": 0, "deltas": [2466, -15201, 10440, 17352, -369, -6156]}]
+  "joints": [
+    "Base",
+    "Shoulder",
+    "Elbow",
+    "Forearm",
+    "Wrist",
+    "Gripper"
+  ],
+  "source_pulses_us": [
+    2272,
+    822,
+    1640,
+    852,
+    1317,
+    1083
+  ],
+  "samples": [
+    {
+      "t_ms": 0,
+      "deltas": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
 }
