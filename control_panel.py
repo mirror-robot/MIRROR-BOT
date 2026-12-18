@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""MIRROR control panel: a web page on THIS computer that sends commands to the Raspberry Pi.
+
+    python control_panel.py                 # opens http://127.0.0.1:8765 in the browser
+    python control_panel.py --pi 192.168.1.11 --pi-port 5050
+
+The Pi must be running raspi_xo_server.py. Modes (one at a time, switching stops the previous one):
+    Manual   buttons for home / mid / pickup / dance / each square
+    XO game  starts xo_game.py here (camera + model); the arm is moved through the Pi
+    Mirror   the Follower copies the Leader live
+    Learn    mirror and record into motions/<name>.json (Stop saves it)
+    Repeat   replay a saved motion
+
+Only the standard library is used. The page talks to this program, this program talks TCP to the Pi
+(a browser cannot open a raw TCP connection by itself).
+"""
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import xo_pi_client as pi
+
+HERE = Path(__file__).resolve().parent
+ALLOWED = {"PING", "STATUS", "MOTIONS", "MODE", "HOME", "PICK", "MID", "SQ", "PLAY", "DANCE", "STOP", "SEQ",
+           "PLAYAI", "AI"}
+
+
+class Panel:
+    def __init__(self, host, port):
+        self.host, self.port = host, port
+        self.xo = None                               # the running xo_game.py process
+        self.lock = threading.Lock()
+
+    def ask(self, line, timeout=120):
+        return pi.ask(self.host, self.port, line, timeout)
+
+    def xo_running(self):
+        return self.xo is not None and self.xo.poll() is None
+
+    def stop_xo(self):
+        if self.xo_running():
+            self.xo.terminate()
+            try:
+                self.xo.wait(5)
+            except subprocess.TimeoutExpired:
+                self.xo.kill()
+        self.xo = None
+
+    def xo_script(self):
+        for folder in (HERE, HERE / "laptop", HERE.parent / "laptop"):
+            if (folder / "xo_game.py").exists():
+                return folder / "xo_game.py"
+        return None
+
+    def command(self, line):
+        verb = line.split()[0].upper() if line.split() else ""
+        if verb not in ALLOWED:
+            return "ERR command not allowed: " + verb
+        with self.lock:
+            if verb == "MODE" or verb == "STOP":
+                self.stop_xo()                       # any mode change or STOP ends the XO game here too
+        try:
+            return self.ask(line)
+        except OSError as error:
+            return f"ERR cannot reach the Pi {self.host}:{self.port} ({error})"
+
+    def xo_action(self, action):
+        with self.lock:
+            if action == "stop":
+                self.stop_xo()
+                return "OK XO game stopped"
+            if self.xo_running():
+                return "OK XO game already running"
+            script = self.xo_script()
+            if script is None:
+                return "ERR xo_game.py not found next to this file or in laptop/"
+        try:
+            reply = self.ask("MODE MANUAL", 30)
+        except OSError as error:
+            return f"ERR cannot reach the Pi ({error})"
+        if not reply.startswith("OK"):
+            return reply
+        with self.lock:
+            self.xo = subprocess.Popen([sys.executable, str(script), "--pi", self.host], cwd=str(script.parent))
+        return "OK XO game started (its window opens on this computer)"
+
+    def state(self):
+        out = {"pi_host": f"{self.host}:{self.port}", "xo_running": self.xo_running()}
+        try:
+            reply = self.ask("STATUS", 10)
+            out["status"] = json.loads(reply[3:]) if reply.startswith("OK ") else None
+            out["error"] = None if out["status"] else reply
+        except OSError as error:
+            out["status"], out["error"] = None, f"cannot reach the Pi ({error})"
+        return out
+
+
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>MIRROR control panel</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161a;--card:#1d2026;--line:#2c313a;--text:#e8eaed;--dim:#8b93a1;--acc:#4da3ff;--ok:#3ecf8e;--bad:#ff5c5c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:14px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0;margin-right:auto}
+.pill{padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--dim);font-size:13px}
+.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--bad);border-color:var(--bad)}
+main{max-width:980px;margin:0 auto;padding:18px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card h2{font-size:13px;margin:0 0 10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+button,select,input{font:inherit;color:var(--text);background:#262b33;border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button:active{transform:translateY(1px)}
+button.on{background:var(--acc);border-color:var(--acc);color:#08121f;font-weight:600}
+button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:700;width:100%;padding:14px;font-size:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(3,64px);gap:6px}
+.grid button{padding:14px 0}
+#log{background:#101216;border:1px solid var(--line);border-radius:8px;padding:10px;height:150px;overflow:auto;font:13px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);white-space:pre-wrap}
+.hint{color:var(--dim);font-size:13px;margin-top:8px}
+[hidden]{display:none!important}
+</style></head><body>
+<header><h1>MIRROR control panel</h1>
+<span class="pill" id="pPi">Pi: ...</span><span class="pill" id="pFol">Follower: ...</span>
+<span class="pill" id="pLead">Leader: ...</span><span class="pill" id="pMode">mode: ...</span></header>
+<main>
+<section class="card"><h2>Mode</h2>
+<div class="modes">
+<button data-mode="manual">Manual</button><button data-mode="xo">XO game</button>
+<button data-mode="mirror">Mirror Leader</button><button data-mode="learn">Learn</button>
+<button data-mode="repeat">Repeat</button></div>
+<div class="hint">One mode at a time. Switching stops the previous one first; the arm holds its last pose.</div></section>
+
+<section class="card" id="sManual"><h2>Manual</h2>
+<div class="row"><button data-cmd="HOME">Home</button><button data-cmd="MID">Mid pose</button>
+<button data-cmd="PICK">Pickup</button><button data-cmd="DANCE">Dance</button></div>
+<div class="row" style="margin-top:12px"><span class="pill">squares</span>
+<button id="sqMove" class="on">Move over</button><button id="sqPlay">Place a piece</button></div>
+<div class="grid" id="grid" style="margin-top:10px"></div></section>
+
+<section class="card" id="sXo" hidden><h2>XO game</h2>
+<div class="row"><button id="xoStart">Start game</button><button id="xoStop">Stop game</button>
+<span class="pill" id="pXo">not running</span></div>
+<div class="hint">The game window opens on this computer (camera and model). You are X; place a piece, then press SPACE in that window.</div></section>
+
+<section class="card" id="sLearn" hidden><h2>Learn</h2>
+<div class="row"><input id="learnName" placeholder="motion name, e.g. wave" size="22">
+<button id="learnStart">Start recording</button><button id="learnStop">Stop and save</button></div>
+<div class="hint">Move the Leader arm while recording. Names starting with xo_ are protected.</div></section>
+
+<section class="card" id="sRepeat" hidden><h2>Repeat</h2>
+<div class="row"><select id="motionSel"></select><button id="repStart">Play it</button></div></section>
+
+<section class="card"><button class="stop" id="stop">STOP EVERYTHING</button></section>
+<section class="card"><h2>Log</h2><div id="log"></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);let placeMode=false,state={};
+const log=t=>{const l=$('#log');l.textContent+=new Date().toLocaleTimeString()+'  '+t+'\\n';l.scrollTop=l.scrollHeight};
+async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Panel':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json()}
+async function cmd(line){log('> '+line);const r=await api('/api/cmd',{line});log(r.reply);refresh();return r.reply}
+function show(mode){for(const [m,id] of [['manual','sManual'],['xo','sXo'],['learn','sLearn'],['repeat','sRepeat']])$('#'+id).hidden=(m!==mode);
+ document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode))}
+let chosen='manual';
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=async()=>{const m=b.dataset.mode;chosen=m;show(m);
+ if(m==='manual')await cmd('MODE MANUAL');
+ if(m==='mirror')await cmd('MODE MIRROR');
+ if(m==='xo'){log('> start the XO game');const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()}});
+document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>cmd(b.dataset.cmd));
+for(let i=0;i<9;i++){const b=document.createElement('button');b.textContent=''+(Math.floor(i/3)+1)+(i%3+1);b.onclick=()=>cmd((placeMode?'PLAY ':'SQ ')+i);$('#grid').appendChild(b)}
+$('#sqMove').onclick=()=>{placeMode=false;$('#sqMove').classList.add('on');$('#sqPlay').classList.remove('on')};
+$('#sqPlay').onclick=()=>{placeMode=true;$('#sqPlay').classList.add('on');$('#sqMove').classList.remove('on')};
+$('#xoStart').onclick=async()=>{const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()};
+$('#xoStop').onclick=async()=>{const r=await api('/api/xo',{action:'stop'});log(r.reply);refresh()};
+$('#learnStart').onclick=()=>{const n=$('#learnName').value.trim();if(!n){log('type a name first');return}cmd('MODE LEARN '+n)};
+$('#learnStop').onclick=()=>cmd('MODE MANUAL');
+$('#repStart').onclick=()=>{const n=$('#motionSel').value;if(n)cmd('MODE REPEAT '+n)};
+$('#stop').onclick=()=>cmd('STOP');
+function pill(id,text,cls){const e=$(id);e.textContent=text;e.className='pill '+(cls||'')}
+async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi','panel offline','bad');return}
+ state=s;const st=s.status;
+ if(!st){pill('#pPi','Pi: '+(s.error||'no answer'),'bad');pill('#pFol','Follower: ?');pill('#pLead','Leader: ?');pill('#pMode','mode: ?');return}
+ pill('#pPi','Pi: '+s.pi_host,'ok');
+ pill('#pFol','Follower: '+(st.follower_ping?'reachable':'no ping'),st.follower_ping?'ok':'bad');
+ const age=st.leader_age_s;pill('#pLead','Leader: '+(age===null?'no packets yet':(age<2?'live':age+' s ago')),age!==null&&age<2?'ok':'');
+ const mode=s.xo_running?'xo game':st.mode+(st.name?' '+st.name:'');pill('#pMode','mode: '+mode);
+ pill('#pXo',s.xo_running?'running':'not running',s.xo_running?'ok':'');
+ const sel=$('#motionSel');const cur=sel.value;if(sel.options.length!==st.motions.length){sel.innerHTML='';st.motions.forEach(m=>{const o=document.createElement('option');o.textContent=m;sel.appendChild(o)});sel.value=cur}
+ if(s.xo_running&&chosen!=='xo'){chosen='xo';show('xo')}
+ if(!s.xo_running&&st.mode!=='manual'&&st.mode!==chosen){chosen=st.mode;show(st.mode==='mirror'?'mirror':st.mode)}}
+show('manual');refresh();setInterval(refresh,2000);
+</script></body></html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    panel = None
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/":
+            self.send(200, PAGE, "text/html")
+        elif self.path == "/api/state":
+            self.send(200, json.dumps(self.panel.state()))
+        else:
+            self.send(404, "{}")
+
+    def do_POST(self):
+        if self.headers.get("X-Panel") != "1":                 # a web page elsewhere cannot add this header
+            return self.send(403, json.dumps({"reply": "ERR forbidden"}))
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except ValueError:
+            return self.send(400, json.dumps({"reply": "ERR bad request"}))
+        if self.path == "/api/cmd":
+            reply = self.panel.command(str(body.get("line", "")))
+        elif self.path == "/api/xo":
+            reply = self.panel.xo_action(str(body.get("action", "")))
+        else:
+            return self.send(404, "{}")
+        print(f"{self.path} {body} -> {reply[:90]}", flush=True)
+        self.send(200, json.dumps({"reply": reply}))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pi", default=pi.HOST, help="the Pi's address (default %(default)s)")
+    ap.add_argument("--pi-port", type=int, default=pi.PORT)
+    ap.add_argument("--web-port", type=int, default=8765)
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args()
+    Handler.panel = Panel(args.pi, args.pi_port)
+    server = ThreadingHTTPServer(("127.0.0.1", args.web_port), Handler)
+    url = f"http://127.0.0.1:{args.web_port}"
+    print(f"Control panel at {url}  ->  Pi {args.pi}:{args.pi_port}   (Ctrl+C to quit)", flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        Handler.panel.stop_xo()
+
+
+if __name__ == "__main__":
+    main()

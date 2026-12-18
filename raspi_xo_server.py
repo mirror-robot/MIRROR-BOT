@@ -19,7 +19,13 @@ has arrived, so the next command continues from where the arm is:
     SEQ <pose> <pose> ...     -> chain of poses: xo_home xo_pick xo_square_4 ...
     AI <9 chars>              -> OK <cell 0-8> : the model's O move for a board (X, O or '.' / space)
     PLAYAI <9 chars>          -> compute the O move, then PLAY it (board cell -> arm square mapping applied)
-    STOP                      -> abort the movement in progress
+    MODE                      -> OK <current mode>
+    MODE MANUAL               -> stop whatever runs (a Learn is saved); laptop commands move the arm
+    MODE MIRROR               -> the Follower copies the Leader live (UDP 5005), one mode at a time
+    MODE LEARN <name>         -> mirror and record; MODE MANUAL saves motions/<name>.json
+    MODE REPEAT <name>        -> replay motions/<name>.json, then back to manual
+    MOTIONS                   -> OK <names of the motions in motions/>
+    STOP                      -> abort the movement and stop every mode
     QUIT                      -> close this connection
 
 Moves are smooth: the Pi sends a packet every 20 ms from the current pose to the target.
@@ -195,8 +201,146 @@ class Arm:
                 "missing_motion_files": self.missing_files(), "speed_dps": self.speed}
 
 
+# ----------------------------------------------------------------------------- modes
+MOVING = {"HOME", "PICK", "MID", "SQ", "PLAY", "SEQ", "DANCE", "PLAYAI"}
+SILENCE_S = 2.0                      # like the Follower: after this long a restarted sender is accepted
+
+
+class Modes:
+    """One mode at a time. 'manual': commands from the laptop move the arm. 'mirror', 'learn' and
+    'repeat' run in a thread here and use the arm's single packet counter, so the Follower never
+    sees two senders. Starting a mode stops the previous one first."""
+
+    def __init__(self, arm, leader_port=5005, leader_ip=L.LEADER_ENDPOINT[0]):
+        self.arm, self.leader_port, self.leader_ip = arm, leader_port, leader_ip
+        self.mode, self.name, self.info = "manual", "", {}
+        self.guard = threading.Lock()
+        self.stop_flag = threading.Event()
+        self.thread = None
+        self.leader_packets, self.leader_last = 0, 0.0
+
+    def motion_names(self):
+        return sorted(p.stem for p in self.arm.motions_dir.glob("*.json"))
+
+    def status(self):
+        age = round(time.monotonic() - self.leader_last, 1) if self.leader_last else None
+        return {"mode": self.mode, "name": self.name, "info": dict(self.info),
+                "leader_packets": self.leader_packets, "leader_age_s": age}
+
+    def _stop_current(self):
+        self.stop_flag.set()
+        self.arm.abort.set()
+        with self.arm.lock:               # waits for a running move to end
+            pass
+        if self.thread:
+            self.thread.join(timeout=10)
+        self.thread = None
+        self.mode, self.name = "manual", ""
+        self.arm.abort.clear()
+
+    def set(self, mode, name=""):
+        """Switch mode. Returns a short message, raises ValueError/OSError with the reason."""
+        with self.guard:
+            self._stop_current()
+            saved = self.info.get("saved")
+            self.info = {"saved": saved} if saved else {}
+            if mode == "manual":
+                return "manual" + (f" (saved {saved} samples)" if saved else "")
+            self.info = {}
+            if mode in ("learn", "repeat"):
+                L.motion_path(name, self.arm.motions_dir)               # validates the name
+                if name.startswith("xo_") and mode == "learn":
+                    raise ValueError("names starting with xo_ are the X-O calibration, pick another name")
+            self.stop_flag = threading.Event()
+            if mode == "repeat":
+                samples = L.load_motion(L.motion_path(name, self.arm.motions_dir))
+                target = lambda: self._repeat(samples)                  # noqa: E731
+            elif mode in ("mirror", "learn"):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    sock.bind(("0.0.0.0", self.leader_port))
+                except OSError:
+                    sock.close()
+                    raise OSError(f"UDP {self.leader_port} is busy: is leader_udp_test.py still running on the Pi?")
+                sock.settimeout(0.2)
+                record = [] if mode == "learn" else None
+                target = lambda: self._mirror(sock, record, name)       # noqa: E731
+            else:
+                raise ValueError("mode must be MANUAL, MIRROR, LEARN <name> or REPEAT <name>")
+            self.mode, self.name = mode, name
+            self.thread = threading.Thread(target=target, daemon=True)
+            self.thread.start()
+            return mode + (f" {name}" if name else "")
+
+    def _mirror(self, sock, record, name):
+        last, last_t, started = None, 0.0, None
+        try:
+            while not self.stop_flag.is_set():
+                try:
+                    data, addr = sock.recvfrom(256)
+                except socket.timeout:
+                    continue
+                if self.leader_ip and addr[0] != self.leader_ip:
+                    continue
+                packet = L.decode_motion_packet(data)
+                if packet is None:
+                    continue
+                now = time.monotonic()
+                fresh = last is None or now - last_t > SILENCE_S
+                if not fresh and not 0 < ((packet.sequence - last) & 0xFFFF) < 0x8000:
+                    continue                                              # a late or repeated packet
+                last, last_t = packet.sequence, now
+                self.leader_packets += 1
+                self.leader_last = now
+                if fresh:                                                 # glide to the Leader, no jump
+                    if not self.arm.goto(list(packet.deltas), "leader"):
+                        break
+                    sock.settimeout(0)
+                    try:
+                        while True:
+                            sock.recvfrom(256)                            # drop what piled up meanwhile
+                    except (BlockingIOError, socket.timeout):
+                        pass
+                    sock.settimeout(0.2)
+                else:
+                    self.arm.deltas = list(packet.deltas)
+                    self.arm.pose = "leader"
+                    self.arm._send(packet.deltas)
+                if record is not None:
+                    started = started or now
+                    record.append({"t_ms": round((now - started) * 1000), "deltas": list(packet.deltas)})
+                    self.info["samples"] = len(record)
+        finally:
+            sock.close()
+            if record:
+                L.save_motion(L.motion_path(name, self.arm.motions_dir), record)
+                self.info["saved"] = len(record)
+
+    def _repeat(self, samples):
+        try:
+            with self.arm.lock:
+                self.arm.abort.clear()
+                if not self.arm.goto(list(samples[0]["deltas"]), "start of " + self.name):
+                    return
+                began = time.monotonic()
+                for index, sample in enumerate(samples):
+                    wait = began + int(sample["t_ms"]) / 1000 - time.monotonic()
+                    if wait > 0 and self.stop_flag.wait(wait):
+                        return
+                    if self.stop_flag.is_set() or self.arm.abort.is_set():
+                        return
+                    self.arm.deltas = list(sample["deltas"])
+                    self.arm._send(sample["deltas"])
+                    self.info["sample"] = f"{index + 1}/{len(samples)}"
+                self.arm.pose = self.name
+        finally:
+            if not self.stop_flag.is_set():
+                self.mode, self.name = "manual", ""                       # finished by itself
+
+
 # ----------------------------------------------------------------------------- the server
-def handle_line(arm, line):
+def handle_line(arm, line, modes=None):
     """One command line -> one reply line."""
     parts = line.strip().split()
     if not parts:
@@ -205,10 +349,26 @@ def handle_line(arm, line):
     try:
         if cmd == "PING":
             return "OK PONG"
+        if modes and cmd in MOVING and modes.mode != "manual":
+            return f"ERR mode is {modes.mode}: send MODE MANUAL first"
         if cmd == "STATUS":
-            return "OK " + json.dumps(arm.status())
+            data = arm.status()
+            if modes:
+                data.update(modes.status())
+                data["motions"] = modes.motion_names()
+            return "OK " + json.dumps(data)
+        if cmd == "MOTIONS":
+            return "OK " + " ".join(modes.motion_names() if modes else [])
+        if cmd == "MODE":
+            if not modes:
+                return "ERR modes are not enabled"
+            if not args:
+                return "OK " + modes.mode
+            return "OK " + modes.set(args[0].lower(), args[1] if len(args) > 1 else "")
         if cmd == "STOP":
             arm.abort.set()
+            if modes:
+                modes.set("manual")
             return "OK STOPPED"
         if cmd in ("HOME", "PICK", "MID"):
             name = {"HOME": HOME_NAME, "PICK": PICK_NAME, "MID": MID_NAME}[cmd]
@@ -245,7 +405,7 @@ def handle_line(arm, line):
     except (ValueError, IndexError) as error:
         return f"ERR {error}"
     except OSError as error:
-        return f"ERR network: {error}"
+        return f"ERR {error}"
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -256,7 +416,7 @@ class Handler(socketserver.StreamRequestHandler):
             line = raw.decode("utf-8", "replace").strip()
             if line.upper() == "QUIT":
                 break
-            reply = handle_line(self.server.arm, line)
+            reply = handle_line(self.server.arm, line, getattr(self.server, "modes", None))
             print(f"[{who}] {line!r} -> {reply[:100]}", flush=True)
             self.wfile.write((reply + "\n").encode())
         print(f"[{who}] closed", flush=True)
@@ -275,6 +435,7 @@ def main():
                     help="where the motion packets go (default %(default)s)")
     ap.add_argument("--speed", type=float, default=60.0, help="arm speed in degrees per second (default 60)")
     ap.add_argument("--dry", action="store_true", help="do not send packets, only print")
+    ap.add_argument("--leader-port", type=int, default=L.PI_LISTEN_ENDPOINT[1], help="UDP port the Leader sends to")
     args = ap.parse_args()
     host, _, port = args.follower.partition(":")
     arm = Arm((host, int(port or 5007)), dry=args.dry, speed_dps=args.speed)
@@ -283,6 +444,7 @@ def main():
         print("WARNING: missing motion files:", ", ".join(missing))
     with Server((args.host, args.port), Handler) as server:
         server.arm = arm
+        server.modes = Modes(arm, leader_port=args.leader_port)
         print(f"X-O server on {args.host}:{args.port}  ->  Follower {host}:{port or 5007}"
               + ("  (DRY: nothing is sent)" if args.dry else ""), flush=True)
         try:

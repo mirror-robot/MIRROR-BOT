@@ -1,6 +1,7 @@
 import socket
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -125,6 +126,115 @@ class ServerTest(unittest.TestCase):
         thread.join(5)
         self.assertEqual(result, ["ERR stopped"])
         self.drain()
+
+
+class ModesTest(unittest.TestCase):
+    """MODE MIRROR / LEARN / REPEAT: one mode at a time, one packet counter, no stale packets."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "xo_home.json").write_text((ROOT / "motions" / "xo_home.json").read_text())
+        self.sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sink.bind(("127.0.0.1", 0))
+        self.sink.settimeout(0.3)
+        self.arm = S.Arm(("127.0.0.1", self.sink.getsockname()[1]), speed_dps=5000.0, motions_dir=self.tmp)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.bind(("127.0.0.1", 0))
+        self.leader_port = probe.getsockname()[1]
+        probe.close()
+        self.modes = S.Modes(self.arm, leader_port=self.leader_port, leader_ip=None)
+        self.leader = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def tearDown(self):
+        self.modes.set("manual")
+        self.leader.close()
+        self.sink.close()
+
+    def send_leader(self, seq, deltas):
+        self.leader.sendto(L.build_motion_packet(seq, deltas), ("127.0.0.1", self.leader_port))
+
+    def drain(self):
+        out = []
+        try:
+            while True:
+                out.append(L.decode_motion_packet(self.sink.recv(64)))
+        except socket.timeout:
+            return out
+
+    def wait_for(self, condition, seconds=3.0):
+        end = time.time() + seconds
+        while time.time() < end:
+            if condition():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_mirror_restamps_and_drops_late_packets(self):
+        self.modes.set("mirror")
+        self.send_leader(100, [100, 0, 0, 0, 0, 0])               # first: the arm glides there
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas == [100, 0, 0, 0, 0, 0]))
+        self.drain()
+        self.send_leader(101, [200, 0, 0, 0, 0, 0])
+        self.send_leader(99, [999, 0, 0, 0, 0, 0])                # late: older than 101
+        self.send_leader(102, [300, 0, 0, 0, 0, 0])
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 300))
+        got = self.drain()
+        self.assertEqual([p.deltas[0] for p in got], [200, 300])
+        self.assertEqual(got[1].sequence - got[0].sequence, 1)    # the Pi's own counter, not the Leader's
+
+    def test_leader_reset_is_heard_after_silence(self):
+        S.SILENCE_S, old = 0.3, S.SILENCE_S
+        try:
+            self.modes.set("mirror")
+            self.send_leader(5000, [50, 0, 0, 0, 0, 0])
+            self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 50))
+            time.sleep(0.5)
+            self.send_leader(3, [70, 0, 0, 0, 0, 0])               # the Leader restarted from 0
+            self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 70))
+        finally:
+            S.SILENCE_S = old
+
+    def test_learn_saves_and_repeat_plays_it_back(self):
+        self.modes.set("learn", "t1")
+        self.send_leader(1, [10, 0, 0, 0, 0, 0])                   # the first packet makes the arm glide there
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 10))
+        time.sleep(0.5)
+        for i, value in enumerate((20, 30)):
+            self.send_leader(2 + i, [value, 0, 0, 0, 0, 0])
+            time.sleep(0.05)
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 30))
+        self.assertIn("saved 3", self.modes.set("manual"))
+        self.assertEqual(len(L.load_motion(self.tmp / "t1.json")), 3)
+        self.drain()
+        self.modes.set("repeat", "t1")
+        self.assertTrue(self.wait_for(lambda: self.modes.mode == "manual"))     # it ends by itself
+        self.assertEqual(self.arm.deltas[0], 30)
+        self.assertEqual(self.drain()[-1].deltas[0], 30)
+
+    def test_learn_refuses_xo_names_and_bad_names(self):
+        with self.assertRaises(ValueError):
+            self.modes.set("learn", "xo_home")
+        with self.assertRaises(ValueError):
+            self.modes.set("learn", "../x")
+        with self.assertRaises(ValueError):
+            self.modes.set("repeat", "does_not_exist")
+
+    def test_moving_commands_are_refused_outside_manual(self):
+        self.modes.set("mirror")
+        self.assertTrue(S.handle_line(self.arm, "HOME", self.modes).startswith("ERR mode is mirror"))
+        self.assertEqual(S.handle_line(self.arm, "STOP", self.modes), "OK STOPPED")      # STOP ends every mode
+        self.assertEqual(self.modes.mode, "manual")
+        self.assertEqual(S.handle_line(self.arm, "HOME", self.modes), "OK xo_home")
+
+    def test_busy_leader_port_is_reported(self):
+        busy = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        busy.bind(("0.0.0.0", self.leader_port))
+        try:
+            with self.assertRaises(OSError):
+                self.modes.set("mirror")
+        finally:
+            busy.close()
 
 
 if __name__ == "__main__":

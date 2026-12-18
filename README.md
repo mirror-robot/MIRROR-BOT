@@ -129,3 +129,17 @@ Laptop:  python xo_pi_client.py check          # tests every link and says what 
 `PLAY n` = pick a piece, close the gripper, go via home, move over square n, release, go home.
 Squares are the arm's numbering 0-8 (0 = cell 11 ... 8 = cell 33); `PLAYAI` maps board cells to arm squares.
 Commands answer when the arm has arrived, so the next command continues from where it is. `STOP` aborts.
+
+## Control panel and modes
+
+`control_panel.py` runs on the laptop and opens a web page (http://127.0.0.1:8765) that sends commands to the Pi.
+Modes, one at a time (switching stops the previous one): Manual (home / mid / pickup / dance / squares),
+XO game (starts `xo_game.py` on the laptop), Mirror (Follower copies the Leader), Learn (record a Leader motion
+into `motions/<name>.json`), Repeat (replay a saved motion). On the Pi the same modes are `MODE MANUAL|MIRROR|LEARN <name>|REPEAT <name>`
+in `raspi_xo_server.py`; the server owns the single packet counter, so the Leader forwarding no longer fights
+the XO commands. Do not run `leader_udp_test.py monitor` at the same time as `MODE MIRROR` (UDP 5005 would be busy).
+
+```text
+Pi:      python3 raspi_xo_server.py
+Laptop:  python control_panel.py            # needs xo_pi_client.py next to it, and xo_game.py for the XO mode
+```
