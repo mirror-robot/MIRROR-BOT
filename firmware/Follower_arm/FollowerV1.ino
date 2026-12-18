@@ -19,6 +19,9 @@ constexpr uint8_t VERSION = 0x03;
 constexpr uint8_t MOTION = 0x01;
 constexpr size_t JOINT_COUNT = 6;
 constexpr uint32_t PACKET_TIMEOUT_MS = 500;
+// After this much silence the Follower forgets the last sequence number, so a sender that restarted
+// (Leader reset, new repeat run, Pi server restart) is heard again without restarting the Follower.
+constexpr uint32_t SEQUENCE_FORGET_MS = 2000;
 
 // MG995R servos are driven at 50 Hz. These are the calibrated pulse values
 // for the current follower home pose. Verify the mechanical safe range before
@@ -192,6 +195,11 @@ void loop() {
 
   if (lastPacketMs == 0 || millis() - lastPacketMs > PACKET_TIMEOUT_MS) {
     stopFollowerSafely();
+  }
+
+  if (haveSequence && millis() - lastPacketMs > SEQUENCE_FORGET_MS) {
+    haveSequence = false;
+    Serial.println("No packets for 2 s: sequence forgotten, the next sender is accepted");
   }
 
   delay(2);
