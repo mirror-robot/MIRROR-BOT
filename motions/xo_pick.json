@@ -2,5 +2,5 @@
   "format": 1,
   "joints": ["Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper"],
   "source_pulses_us": [2272, 782, 1620, 852, 1317, 983],
-  "samples": [{"t_ms": 0, "deltas": [4248, -12962, 7920, 14832, 853, -4653]}]
+  "samples": [{"t_ms": 0, "deltas": [2466, -15201, 10440, 17352, -369, -6156]}]
 }

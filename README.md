@@ -69,6 +69,10 @@ They preserve the original pulse-width calibration in `source_pulses_us` and
 store the equivalent signed deltas used by the current Follower firmware.
 The `lift` position is intentionally not included yet.
 
+The current Follower home pulse calibration is `[1998, 2471, 2780, 2780,
+1358, 1667]` microseconds for Base through Gripper. The callable home pose is
+stored as `motions/xo_home.json`.
+
 To send one calibrated square position from the Pi:
 
 ```text
@@ -81,6 +85,12 @@ To send the pickup position:
 
 ```text
 python3 leader_udp_test.py repeat --name xo_pick
+```
+
+To send the calibrated home pose:
+
+```text
+python3 leader_udp_test.py repeat --name xo_home
 ```
 
 These are single target poses. The servo moves toward each target using its
