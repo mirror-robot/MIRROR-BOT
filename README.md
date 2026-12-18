@@ -69,10 +69,9 @@ Each file stores one target pose in `source_pulses_us`. The Pi converts those
 pulses to signed deltas when the file is sent, so you can edit the pulse values
 directly without recalculating the deltas manually.
 
-**Units:** the `source_pulses_us` values come from the X-O calibration, which counts 5.43 us per PCA9685 tick.
-The Follower sketch writes real microseconds (4.8828 us per tick). `leader_udp_test.py` multiplies the
-X-O values by `XO_TO_FOLLOWER_US` (about 0.899) before computing deltas, so the arm reaches the same pose the
-X-O calibration saw. Do not enter Follower-scale microseconds into these files.
+**Follower firmware must match the X-O sketch:** the X-O pulses were calibrated with
+`pwm.setOscillatorFrequency(31690000)` and `pwm.writeMicroseconds()`. `FollowerV1.ino` now does the same, so the
+same microsecond number gives the same servo position. Reflash the Follower after pulling this change.
 The `lift` position is intentionally not included yet.
 
 The current Follower home pulse calibration is `[1998, 2471, 2780, 2780,

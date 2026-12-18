@@ -52,7 +52,7 @@ class MotionFileTests(unittest.TestCase):
 
         self.assertEqual(
             controller.pulse_targets_to_deltas(pulses),
-            (-2508, -15101, 11909, 18125, -1725, -6044),
+            (-774, -14301, 10440, 17352, -549, -5040),
         )
 
     def test_pulse_calibrated_file_uses_pulses_over_stale_deltas(self):
@@ -72,7 +72,7 @@ class MotionFileTests(unittest.TestCase):
 
             loaded = controller.load_motion(path)
 
-        self.assertEqual(loaded[0]["deltas"], [-2508, -15101, 11909, 18125, -1725, -6044])
+        self.assertEqual(loaded[0]["deltas"], [-774, -14301, 10440, 17352, -549, -5040])
 
     def test_motion_file_round_trip_preserves_timing_and_negative_values(self):
         samples = [

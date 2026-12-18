@@ -82,7 +82,7 @@ void writeServoPulse(uint8_t channel, float pulseUs) {
   pulseUs = constrain(pulseUs, float(SERVO_MIN_US), float(SERVO_MAX_US));
   commandedAngles[channel] =
       (pulseUs - SERVO_MIN_US) * 180.0f / (SERVO_MAX_US - SERVO_MIN_US);
-  pwm.setPWM(channel, 0, pulseTicksFromMicroseconds(pulseUs));
+  pwm.writeMicroseconds(channel, (uint16_t)(pulseUs + 0.5f));   // identical path to xo_squares.ino
 }
 
 void moveToHome() {
@@ -129,7 +129,9 @@ void setup() {
   if (!pcaReady) {
     Serial.println("PCA9685 not found; motors disabled");
   } else {
-    pwm.setOscillatorFrequency(27000000);
+    // Same oscillator setting as the X-O sketch (xo_squares.ino). The X-O poses were calibrated with it and
+    // with pwm.writeMicroseconds(), so the Follower must drive the servos the same way.
+    pwm.setOscillatorFrequency(31690000);
     pwm.setPWMFreq(50);
     delay(10);
     moveToHome();
