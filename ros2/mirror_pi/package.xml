@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mirror_pi</name>
+  <version>0.1.0</version>
+  <description>ROS 2 nodes for the MIRROR arm (XO, Leader mirror, learn/repeat) and the accessory ESP</description>
+  <maintainer email="team@example.com">MIRROR team</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

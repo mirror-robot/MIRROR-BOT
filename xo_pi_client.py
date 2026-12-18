@@ -117,7 +117,7 @@ def main():
                 print("ERR", error)
         return
     names = {"home": "HOME", "pick": "PICK", "stop": "STOP", "status": "STATUS", "ping": "PING",
-             "sq": "SQ", "play": "PLAY", "ai": "AI", "playai": "PLAYAI", "seq": "SEQ", "mid": "MID", "dance": "DANCE"}
+             "sq": "SQ", "play": "PLAY", "ai": "AI", "playai": "PLAYAI", "seq": "SEQ", "mid": "MID", "dance": "DANCE", "acc": "ACC"}
     if cmd not in names:
         sys.exit(f"unknown command {cmd!r}. One of: check, shell, " + ", ".join(names))
     if cmd in ("ai", "playai"):

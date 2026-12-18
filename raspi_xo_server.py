@@ -25,6 +25,8 @@ has arrived, so the next command continues from where the arm is:
     MODE LEARN <name>         -> mirror and record; MODE MANUAL saves motions/<name>.json
     MODE REPEAT <name>        -> replay motions/<name>.json, then back to manual
     MOTIONS                   -> OK <names of the motions in motions/>
+    ACC                       -> OK <json>: the second ESP (accessory): mode, connected ESPs (needs --accessory-port)
+    ACC 1 | ACC 2             -> send that mode to the second ESP
     STOP                      -> abort the movement and stop every mode
     QUIT                      -> close this connection
 
@@ -340,7 +342,7 @@ class Modes:
 
 
 # ----------------------------------------------------------------------------- the server
-def handle_line(arm, line, modes=None):
+def handle_line(arm, line, modes=None, hooks=None):
     """One command line -> one reply line."""
     parts = line.strip().split()
     if not parts:
@@ -357,6 +359,8 @@ def handle_line(arm, line, modes=None):
                 data.update(modes.status())
                 data["motions"] = modes.motion_names()
             return "OK " + json.dumps(data)
+        if hooks and cmd in hooks:                       # extra commands, e.g. ACC for the second ESP
+            return hooks[cmd](args)
         if cmd == "MOTIONS":
             return "OK " + " ".join(modes.motion_names() if modes else [])
         if cmd == "MODE":
@@ -408,6 +412,16 @@ def handle_line(arm, line, modes=None):
         return f"ERR {error}"
 
 
+def accessory_hook(accessory):
+    """The ACC command for handle_line: `ACC` = status, `ACC 1|2` = send that mode."""
+    def hook(args):
+        if not args:
+            return "OK " + json.dumps(accessory.status())
+        sent = accessory.set_mode(args[0])
+        return f"OK ACC {int(args[0])} sent to {sent} ESP(s)" + ("" if sent else " (none connected yet; it will get it on connect)")
+    return hook
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         who = self.client_address[0]
@@ -416,7 +430,8 @@ class Handler(socketserver.StreamRequestHandler):
             line = raw.decode("utf-8", "replace").strip()
             if line.upper() == "QUIT":
                 break
-            reply = handle_line(self.server.arm, line, getattr(self.server, "modes", None))
+            reply = handle_line(self.server.arm, line, getattr(self.server, "modes", None),
+                                 getattr(self.server, "hooks", None))
             print(f"[{who}] {line!r} -> {reply[:100]}", flush=True)
             self.wfile.write((reply + "\n").encode())
         print(f"[{who}] closed", flush=True)
@@ -435,6 +450,8 @@ def main():
                     help="where the motion packets go (default %(default)s)")
     ap.add_argument("--speed", type=float, default=60.0, help="arm speed in degrees per second (default 60)")
     ap.add_argument("--dry", action="store_true", help="do not send packets, only print")
+    ap.add_argument("--accessory-port", type=int, default=0,
+                    help="TCP port for the second ESP (accessory); 0 = off. 5005 is what its sketch uses")
     ap.add_argument("--leader-port", type=int, default=L.PI_LISTEN_ENDPOINT[1], help="UDP port the Leader sends to")
     args = ap.parse_args()
     host, _, port = args.follower.partition(":")
@@ -445,6 +462,11 @@ def main():
     with Server((args.host, args.port), Handler) as server:
         server.arm = arm
         server.modes = Modes(arm, leader_port=args.leader_port)
+        if args.accessory_port:
+            import raspi_accessory
+            accessory = raspi_accessory.AccessoryServer(port=args.accessory_port).start()
+            server.hooks = {"ACC": accessory_hook(accessory)}
+            print(f"Accessory ESP server on TCP {args.accessory_port}", flush=True)
         print(f"X-O server on {args.host}:{args.port}  ->  Follower {host}:{port or 5007}"
               + ("  (DRY: nothing is sent)" if args.dry else ""), flush=True)
         try:

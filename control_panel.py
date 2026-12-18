@@ -27,7 +27,7 @@ import xo_pi_client as pi
 
 HERE = Path(__file__).resolve().parent
 ALLOWED = {"PING", "STATUS", "MOTIONS", "MODE", "HOME", "PICK", "MID", "SQ", "PLAY", "DANCE", "STOP", "SEQ",
-           "PLAYAI", "AI"}
+           "PLAYAI", "AI", "ACC"}
 
 
 class Panel:
@@ -155,6 +155,10 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <section class="card" id="sRepeat" hidden><h2>Repeat</h2>
 <div class="row"><select id="motionSel"></select><button id="repStart">Play it</button></div></section>
 
+<section class="card"><h2>Second ESP (accessory)</h2>
+<div class="row"><button id="acc1">Mode 1</button><button id="acc2">Mode 2</button><span class="pill" id="pAcc">no ESP</span></div>
+<div class="hint">The Pi runs a TCP server on 5005; the ESP connects to it. Works in every mode.</div></section>
+
 <section class="card"><button class="stop" id="stop">STOP EVERYTHING</button></section>
 <section class="card"><h2>Log</h2><div id="log"></div></section>
 </main>
@@ -180,6 +184,7 @@ $('#learnStart').onclick=()=>{const n=$('#learnName').value.trim();if(!n){log('t
 $('#learnStop').onclick=()=>cmd('MODE MANUAL');
 $('#repStart').onclick=()=>{const n=$('#motionSel').value;if(n)cmd('MODE REPEAT '+n)};
 $('#stop').onclick=()=>cmd('STOP');
+$('#acc1').onclick=()=>cmd('ACC 1');$('#acc2').onclick=()=>cmd('ACC 2');
 function pill(id,text,cls){const e=$(id);e.textContent=text;e.className='pill '+(cls||'')}
 async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi','panel offline','bad');return}
  state=s;const st=s.status;
@@ -188,6 +193,8 @@ async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi
  pill('#pFol','Follower: '+(st.follower_ping?'reachable':'no ping'),st.follower_ping?'ok':'bad');
  const age=st.leader_age_s;pill('#pLead','Leader: '+(age===null?'no packets yet':(age<2?'live':age+' s ago')),age!==null&&age<2?'ok':'');
  const mode=s.xo_running?'xo game':st.mode+(st.name?' '+st.name:'');pill('#pMode','mode: '+mode);
+ const acc=await api('/api/cmd',{line:'ACC'});let a=null;try{a=JSON.parse(acc.reply.slice(3))}catch(e){}
+ pill('#pAcc',a?(a.clients.length?('ESP connected, mode '+a.mode+(a.confirmed===a.mode?' confirmed':'')):'no ESP connected'):'not enabled on the Pi',a&&a.clients.length?'ok':'');
  pill('#pXo',s.xo_running?'running':'not running',s.xo_running?'ok':'');
  const sel=$('#motionSel');const cur=sel.value;if(sel.options.length!==st.motions.length){sel.innerHTML='';st.motions.forEach(m=>{const o=document.createElement('option');o.textContent=m;sel.appendChild(o)});sel.value=cur}
  if(s.xo_running&&chosen!=='xo'){chosen='xo';show('xo')}
