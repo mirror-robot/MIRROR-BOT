@@ -56,6 +56,9 @@ GRIP_CLOSED_US = 1359               # gripper pulse when holding a piece (X-O ca
 HOME_NAME, PICK_NAME, MID_NAME = "xo_home", "xo_pick", "xo_mid"
 # LIVE mode (hand / arm tracking from the laptop): TARGET gives offsets from the XO home pose.
 LIVE_LIMIT_DEG = (35.0, 30.0, 30.0, 30.0, 60.0)      # base, shoulder, elbow, wrist pitch, wrist roll: max offset
+# Mirror/learn only: joints whose Leader direction is reversed (base, shoulder, ELBOW=forearm, wrist pitch, roll, grip).
+# Done here, not in the Follower, so XO, manual poses, live follow and saved motions keep working unchanged.
+MIRROR_FLIP = (False, False, True, False, False, False)
 LIVE_GRIP_OPEN_US = 983                               # gripper fraction 0 = this (open wide) ...
 LIVE_STALE_S = 0.5                                    # no TARGET for this long: stop sending, the Follower holds
 
@@ -338,6 +341,7 @@ class Modes:
                 packet = L.decode_motion_packet(data)
                 if packet is None:
                     continue
+                deltas = [-d if f else d for d, f in zip(packet.deltas, MIRROR_FLIP)]
                 now = time.monotonic()
                 fresh = last is None or now - last_t > SILENCE_S
                 if not fresh and not 0 < ((packet.sequence - last) & 0xFFFF) < 0x8000:
@@ -346,7 +350,7 @@ class Modes:
                 self.leader_packets += 1
                 self.leader_last = now
                 if fresh:                                                 # glide to the Leader, no jump
-                    if not self.arm.goto(list(packet.deltas), "leader"):
+                    if not self.arm.goto(list(deltas), "leader"):
                         break
                     sock.settimeout(0)
                     try:
@@ -356,12 +360,12 @@ class Modes:
                         pass
                     sock.settimeout(0.2)
                 else:
-                    self.arm.deltas = list(packet.deltas)
+                    self.arm.deltas = list(deltas)
                     self.arm.pose = "leader"
-                    self.arm._send(packet.deltas)
+                    self.arm._send(deltas)
                 if record is not None:
                     started = started or now
-                    record.append({"t_ms": round((now - started) * 1000), "deltas": list(packet.deltas)})
+                    record.append({"t_ms": round((now - started) * 1000), "deltas": list(deltas)})
                     self.info["samples"] = len(record)
         finally:
             sock.close()

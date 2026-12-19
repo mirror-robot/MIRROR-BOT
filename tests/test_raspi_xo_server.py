@@ -183,6 +183,15 @@ class ModesTest(unittest.TestCase):
         self.assertEqual([p.deltas[0] for p in got], [200, 300])
         self.assertEqual(got[1].sequence - got[0].sequence, 1)    # the Pi's own counter, not the Leader's
 
+    def test_mirror_reverses_only_the_forearm(self):
+        self.modes.set("mirror")
+        self.send_leader(1, [0, 0, 0, 0, 0, 0])
+        self.assertTrue(self.wait_for(lambda: self.arm.pose == "leader"))
+        self.drain()
+        self.send_leader(2, [10, 20, 30, 40, 50, 60])
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == 10))
+        self.assertEqual(self.arm.deltas, [10, 20, -30, 40, 50, 60])
+
     def test_leader_reset_is_heard_after_silence(self):
         S.SILENCE_S, old = 0.3, S.SILENCE_S
         try:

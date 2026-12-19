@@ -138,6 +138,8 @@ class Panel:
         if "--hand-cam" not in cmd and "--side-cam" not in cmd:
             return "ERR pick at least one camera"
         cmd += ["--arm", "left" if body.get("arm") == "left" else "right"]
+        if body.get("style") == "reach":
+            cmd += ["--style", "reach"]
         reply = self._to_manual()
         if not reply.startswith("OK"):
             return reply
@@ -226,12 +228,13 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <div class="hint">The game window opens on this computer (camera and model). You are X; place a piece, then press SPACE in that window.</div></section>
 
 <section class="card" id="sFollow" hidden><h2>Follow me (two cameras)</h2>
-<div class="row"><span class="pill">front camera (hand)</span><input id="handCam" type="number" min="-1" max="9" value="1" style="width:70px">
+<div class="row"><select id="folStyle"><option value="puppet">Puppet: two cameras, copy my whole arm</option><option value="reach">Reach: one camera, the claw chases my hand</option></select></div>
+<div class="row" style="margin-top:8px"><span class="pill">front camera (hand)</span><input id="handCam" type="number" min="-1" max="9" value="1" style="width:70px">
 <span class="pill">side camera (arm)</span><input id="sideCam" type="number" min="-1" max="9" value="0" style="width:70px">
 <select id="armSide"><option value="right">my right arm</option><option value="left">my left arm</option></select></div>
 <div class="row" style="margin-top:10px"><button id="folStart">Start following</button><button id="folStop">Stop following</button>
 <span class="pill" id="pFol2">not running</span></div>
-<div class="hint">Front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
+<div class="hint"><b>Reach</b> (only the front camera is used): hand up/down = shoulder, hand nearer/farther from the camera = elbow reaches out/in, left/right = base, twist = wrist roll, pinch = gripper.<br><b>Puppet</b>: front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
 In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one joint, Q = quit. -1 turns a camera off. The arm only moves through the Pi.</div></section>
 
 <section class="card" id="sLearn" hidden><h2>Learn</h2>
@@ -273,7 +276,7 @@ $('#sqMove').onclick=()=>{placeMode=false;$('#sqMove').classList.add('on');$('#s
 $('#sqPlay').onclick=()=>{placeMode=true;$('#sqPlay').classList.add('on');$('#sqMove').classList.remove('on')};
 $('#xoStart').onclick=async()=>{const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()};
 $('#xoStop').onclick=async()=>{const r=await api('/api/xo',{action:'stop'});log(r.reply);refresh()};
-$('#folStart').onclick=async()=>{const r=await api('/api/follow',{action:'start',hand_cam:+$('#handCam').value,side_cam:+$('#sideCam').value,arm:$('#armSide').value});log(r.reply);refresh()};
+$('#folStart').onclick=async()=>{const r=await api('/api/follow',{action:'start',hand_cam:+$('#handCam').value,side_cam:+$('#sideCam').value,arm:$('#armSide').value,style:$('#folStyle').value});log(r.reply);refresh()};
 $('#folStop').onclick=async()=>{const r=await api('/api/follow',{action:'stop'});log(r.reply);refresh()};
 $('#vStart').onclick=async()=>{const r=await api('/api/voice',{action:'start',wake:$('#vWake').checked});log(r.reply);refresh()};
 $('#vStop').onclick=async()=>{const r=await api('/api/voice',{action:'stop'});log(r.reply);refresh()};
