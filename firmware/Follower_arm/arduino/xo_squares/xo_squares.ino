@@ -140,7 +140,7 @@ const int SQ33_PULSES_US[NUM_CHANNELS] = {
 // BEGIN GENERATED POSES  (written by laptop/xo_calibrate.py, "Write to firmware")
 // Hardcoded pick-up / lift / gripper / square poses. Used when the ESP32 flash holds nothing taught.
 const bool HARDCODED_PICK_OK = true;
-const int  PICK_PULSES_US[NUM_CHANNELS] = {2272, 822, 1640, 852, 1317, 1083};
+const int  PICK_PULSES_US[NUM_CHANNELS] = {2212, 962, 1840, 952, 1317, 983};
 const bool HARDCODED_LIFT_OK = false;
 const int  LIFT_DELTA_US[NUM_CHANNELS]  = {0, 0, 0, 0, 0, 0};
 const int  GRIP_OPEN_US   = 1107;
@@ -151,7 +151,7 @@ const int  GEN_SQ[9][NUM_CHANNELS] = {
   {1732, 882, 1620, 852, 1297, 1107},
   {1472, 882, 1620, 852, 1297, 1107},
   {1852, 942, 1720, 1132, 1277, 1107},
-  {1732, 842, 1600, 1052, 1277, 1107},
+  {1692, 842, 1600, 1052, 1277, 1107},
   {1512, 942, 1720, 1132, 1277, 1107},
   {1852, 662, 1240, 1052, 1277, 1107},
   {1712, 722, 1340, 1052, 1277, 1107},
