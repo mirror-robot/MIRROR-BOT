@@ -24,6 +24,10 @@ has arrived, so the next command continues from where the arm is:
     MODE MIRROR               -> the Follower copies the Leader live (UDP 5005), one mode at a time
     MODE LEARN <name>         -> mirror and record; MODE MANUAL saves motions/<name>.json
     MODE REPEAT <name>        -> replay motions/<name>.json, then back to manual
+    MODE LIVE                 -> the laptop streams targets (hand / arm tracking); only this laptop-side
+                                 TARGET command moves the arm, clamped and speed-limited here
+    TARGET b s e wp wr g      -> (LIVE only) degrees from the XO home pose for base, shoulder, elbow, wrist
+                                 pitch, wrist roll (limited to +-35/30/30/30/60) and gripper 0 (open) .. 1 (closed)
     MOTIONS                   -> OK <names of the motions in motions/>
     ACC                       -> OK <json>: the second ESP (accessory): mode, connected ESPs (needs --accessory-port)
     ACC 1 | ACC 2             -> send that mode to the second ESP
@@ -34,6 +38,7 @@ Moves are smooth: the Pi sends a packet every 20 ms from the current pose to the
 """
 import argparse
 import json
+import math
 import platform
 import socket
 import socketserver
@@ -49,6 +54,10 @@ PORT = 5050
 STEP_S = 0.02                       # one packet every 20 ms while moving
 GRIP_CLOSED_US = 1359               # gripper pulse when holding a piece (X-O calibration)
 HOME_NAME, PICK_NAME, MID_NAME = "xo_home", "xo_pick", "xo_mid"
+# LIVE mode (hand / arm tracking from the laptop): TARGET gives offsets from the XO home pose.
+LIVE_LIMIT_DEG = (35.0, 30.0, 30.0, 30.0, 60.0)      # base, shoulder, elbow, wrist pitch, wrist roll: max offset
+LIVE_GRIP_OPEN_US = 983                               # gripper fraction 0 = this (open wide) ...
+LIVE_STALE_S = 0.5                                    # no TARGET for this long: stop sending, the Follower holds
 
 
 # ----------------------------------------------------------------------------- the model (minimax)
@@ -220,6 +229,8 @@ class Modes:
         self.stop_flag = threading.Event()
         self.thread = None
         self.leader_packets, self.leader_last = 0, 0.0
+        self.live_target, self.live_time = None, 0.0
+        self.live_lock = threading.Lock()
 
     def motion_names(self):
         return sorted(p.stem for p in self.arm.motions_dir.glob("*.json"))
@@ -257,6 +268,9 @@ class Modes:
             if mode == "repeat":
                 samples = L.load_motion(L.motion_path(name, self.arm.motions_dir))
                 target = lambda: self._repeat(samples)                  # noqa: E731
+            elif mode == "live":
+                self.live_target, self.live_time = None, 0.0
+                target = self._live                                     # noqa: E731
             elif mode in ("mirror", "learn"):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -269,11 +283,47 @@ class Modes:
                 record = [] if mode == "learn" else None
                 target = lambda: self._mirror(sock, record, name)       # noqa: E731
             else:
-                raise ValueError("mode must be MANUAL, MIRROR, LEARN <name> or REPEAT <name>")
+                raise ValueError("mode must be MANUAL, MIRROR, LEARN <name>, REPEAT <name> or LIVE")
             self.mode, self.name = mode, name
             self.thread = threading.Thread(target=target, daemon=True)
             self.thread.start()
             return mode + (f" {name}" if name else "")
+
+    # -- LIVE: targets streamed by the laptop's tracker
+    def live_command(self, args):
+        """TARGET b s e wp wr g -> remember the clamped target (deltas). Raises ValueError on bad input."""
+        if self.mode != "live":
+            raise ValueError(f"mode is {self.mode}: send MODE LIVE first")
+        if len(args) != 6:
+            raise ValueError("TARGET needs 6 numbers: base shoulder elbow wrist_pitch wrist_roll gripper(0-1)")
+        values = [float(a) for a in args]
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError("TARGET values must be finite numbers")
+        home = self.arm.target(HOME_NAME)
+        target = list(home)
+        for j in range(5):
+            limit = LIVE_LIMIT_DEG[j]
+            target[j] = home[j] + round(max(-limit, min(limit, values[j])) * 100)
+        fraction = max(0.0, min(1.0, values[5]))
+        pulses = self.arm.pulses(HOME_NAME)
+        pulses[5] = round(LIVE_GRIP_OPEN_US + fraction * (GRIP_CLOSED_US - LIVE_GRIP_OPEN_US))
+        target[5] = L.pulse_targets_to_deltas(pulses)[5]
+        with self.live_lock:
+            self.live_target, self.live_time = target, time.monotonic()
+        return target
+
+    def _live(self):
+        tick = STEP_S
+        while not self.stop_flag.wait(tick):
+            with self.live_lock:
+                target, stamp = self.live_target, self.live_time
+            if target is None or time.monotonic() - stamp > LIVE_STALE_S:
+                continue                                                  # nothing fresh: send nothing, the arm holds
+            step = max(1, round(self.arm.speed * 100 * tick))               # centidegrees per tick, per joint
+            now = [c + max(-step, min(step, t - c)) for c, t in zip(self.arm.deltas, target)]
+            self.arm.deltas = now
+            self.arm.pose = "live"
+            self.arm._send(now)
 
     def _mirror(self, sock, record, name):
         last, last_t, started = None, 0.0, None
@@ -361,6 +411,11 @@ def handle_line(arm, line, modes=None, hooks=None):
             return "OK " + json.dumps(data)
         if hooks and cmd in hooks:                       # extra commands, e.g. ACC for the second ESP
             return hooks[cmd](args)
+        if cmd == "TARGET":
+            if not modes:
+                return "ERR modes are not enabled"
+            modes.live_command(args)
+            return "OK"
         if cmd == "MOTIONS":
             return "OK " + " ".join(modes.motion_names() if modes else [])
         if cmd == "MODE":

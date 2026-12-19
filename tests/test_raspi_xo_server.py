@@ -239,3 +239,58 @@ class ModesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveModeTest(ModesTest):
+    """MODE LIVE + TARGET: clamped, speed-limited, refuses outside LIVE, holds when the laptop goes quiet."""
+
+    def test_target_is_refused_outside_live(self):
+        with self.assertRaises(ValueError):
+            self.modes.live_command(["0"] * 6)
+        self.assertTrue(S.handle_line(self.arm, "TARGET 0 0 0 0 0 0", self.modes).startswith("ERR mode is manual"))
+
+    def test_arm_glides_to_the_target_without_a_jump(self):
+        self.arm.speed = 60.0
+        self.modes.set("live")
+        home = self.arm.target("xo_home")
+        self.modes.live_command(["10", "0", "0", "0", "0", "0.5"])
+        start = self.arm.deltas[0]
+        time.sleep(0.2)
+        mid = self.arm.deltas[0]
+        self.assertTrue(0 < abs(mid - start) <= 1300)                   # at most ~60 deg/s (1200 per 0.2 s), not a jump
+        goal = home[0] + 1000
+        self.arm.speed = 5000.0                                          # let it finish quickly for the test
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[0] == goal))
+        grip = L.pulse_targets_to_deltas([1998, 2471, 2780, 2780, 1358, round(S.LIVE_GRIP_OPEN_US + 0.5 * (S.GRIP_CLOSED_US - S.LIVE_GRIP_OPEN_US))])[5]
+        self.assertTrue(self.wait_for(lambda: self.arm.deltas[5] == grip))
+
+    def test_targets_are_clamped_to_the_limits(self):
+        self.modes.set("live")
+        target = self.modes.live_command(["999", "-999", "0", "0", "999", "7"])
+        home = self.arm.target("xo_home")
+        self.assertEqual(target[0], home[0] + 3500)
+        self.assertEqual(target[1], home[1] - 3000)
+        self.assertEqual(target[4], home[4] + 6000)
+        closed = L.pulse_targets_to_deltas([1998, 2471, 2780, 2780, 1358, S.GRIP_CLOSED_US])[5]
+        self.assertEqual(target[5], closed)                              # gripper fraction clamps at 1
+
+    def test_bad_target_is_refused_and_stale_targets_send_nothing(self):
+        self.modes.set("live")
+        for bad in (["1"] * 5, ["x"] * 6, ["nan"] * 6):
+            with self.assertRaises(ValueError):
+                self.modes.live_command(bad)
+        self.arm.speed = 5000.0
+        self.modes.live_command(["5", "0", "0", "0", "0", "0"])
+        time.sleep(S.LIVE_STALE_S + 0.3)
+        self.drain()
+        time.sleep(0.3)
+        self.assertEqual(self.drain(), [])                               # no fresh TARGET: the Pi sends nothing
+
+    def test_stop_ends_live(self):
+        self.modes.set("live")
+        self.assertEqual(S.handle_line(self.arm, "STOP", self.modes), "OK STOPPED")
+        self.assertEqual(self.modes.mode, "manual")
+
+
+if __name__ == "__main__":
+    unittest.main()

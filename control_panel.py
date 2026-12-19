@@ -10,6 +10,8 @@ The Pi must be running raspi_xo_server.py. Modes (one at a time, switching stops
     Mirror   the Follower copies the Leader live
     Learn    mirror and record into motions/<name>.json (Stop saves it)
     Repeat   replay a saved motion
+    Follow   two cameras (hand + side) drive the arm live, through the Pi
+    Voice    a voice assistant that sends the same commands
 
 Only the standard library is used. The page talks to this program, this program talks TCP to the Pi
 (a browser cannot open a raw TCP connection by itself).
@@ -31,66 +33,142 @@ ALLOWED = {"PING", "STATUS", "MOTIONS", "MODE", "HOME", "PICK", "MID", "SQ", "PL
 
 
 class Panel:
-    def __init__(self, host, port):
-        self.host, self.port = host, port
-        self.xo = None                               # the running xo_game.py process
+    def __init__(self, host, port, web_port=8765):
+        self.host, self.port, self.web_port = host, port, web_port
+        self.procs = {"xo": None, "follow": None, "voice": None}   # programs started here (and only those)
         self.lock = threading.Lock()
 
     def ask(self, line, timeout=120):
         return pi.ask(self.host, self.port, line, timeout)
 
+    def running(self, name):
+        proc = self.procs.get(name)
+        return proc is not None and proc.poll() is None
+
+    def stop_proc(self, name):
+        proc = self.procs.get(name)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self.procs[name] = None
+
+    # kept for the older names
     def xo_running(self):
-        return self.xo is not None and self.xo.poll() is None
+        return self.running("xo")
 
     def stop_xo(self):
-        if self.xo_running():
-            self.xo.terminate()
-            try:
-                self.xo.wait(5)
-            except subprocess.TimeoutExpired:
-                self.xo.kill()
-        self.xo = None
+        self.stop_proc("xo")
+
+    def script(self, name):
+        for folder in (HERE, HERE / "laptop", HERE.parent / "laptop"):
+            if (folder / name).exists():
+                return folder / name
+        return None
 
     def xo_script(self):
-        for folder in (HERE, HERE / "laptop", HERE.parent / "laptop"):
-            if (folder / "xo_game.py").exists():
-                return folder / "xo_game.py"
-        return None
+        return self.script("xo_game.py")
 
     def command(self, line):
         verb = line.split()[0].upper() if line.split() else ""
         if verb not in ALLOWED:
             return "ERR command not allowed: " + verb
         with self.lock:
-            if verb == "MODE" or verb == "STOP":
-                self.stop_xo()                       # any mode change or STOP ends the XO game here too
+            if verb == "MODE" or verb == "STOP":     # any mode change or STOP ends the game / follow here too
+                self.stop_proc("xo")
+                self.stop_proc("follow")
         try:
             return self.ask(line)
         except OSError as error:
             return f"ERR cannot reach the Pi {self.host}:{self.port} ({error})"
 
-    def xo_action(self, action):
-        with self.lock:
-            if action == "stop":
-                self.stop_xo()
-                return "OK XO game stopped"
-            if self.xo_running():
-                return "OK XO game already running"
-            script = self.xo_script()
-            if script is None:
-                return "ERR xo_game.py not found next to this file or in laptop/"
+    def _to_manual(self):
         try:
             reply = self.ask("MODE MANUAL", 30)
         except OSError as error:
             return f"ERR cannot reach the Pi ({error})"
+        return reply
+
+    def xo_action(self, action):
+        with self.lock:
+            if action == "stop":
+                self.stop_proc("xo")
+                return "OK XO game stopped"
+            if self.running("xo"):
+                return "OK XO game already running"
+            script = self.xo_script()
+            if script is None:
+                return "ERR xo_game.py not found next to this file or in laptop/"
+            self.stop_proc("follow")                  # one program at a time: they share the cameras
+        reply = self._to_manual()
         if not reply.startswith("OK"):
             return reply
         with self.lock:
-            self.xo = subprocess.Popen([sys.executable, str(script), "--pi", self.host], cwd=str(script.parent))
+            self.procs["xo"] = subprocess.Popen([sys.executable, str(script), "--pi", self.host], cwd=str(script.parent))
         return "OK XO game started (its window opens on this computer)"
 
+    def follow_action(self, body):
+        """Start or stop follow_tracker.py: front camera -> hand, side camera -> arm. Only the Pi touches the Follower."""
+        action = str(body.get("action", ""))
+        with self.lock:
+            if action == "stop":
+                self.stop_proc("follow")
+                stopped = True
+            else:
+                stopped = False
+                if self.running("follow"):
+                    return "OK follow already running"
+                script = self.script("follow_tracker.py")
+                if script is None:
+                    return "ERR follow_tracker.py not found next to this file or in laptop/"
+                self.stop_proc("xo")
+        if stopped:
+            self._to_manual()                         # the tracker could not say goodbye itself
+            return "OK follow stopped, the arm holds its pose"
+        cmd = [sys.executable, str(script), "--pi", self.host, "--pi-port", str(self.port)]
+        for flag, key in (("--hand-cam", "hand_cam"), ("--side-cam", "side_cam")):
+            try:
+                index = int(body.get(key, -1))
+            except (TypeError, ValueError):
+                index = -1
+            if index >= 0:
+                cmd += [flag, str(index)]
+        if "--hand-cam" not in cmd and "--side-cam" not in cmd:
+            return "ERR pick at least one camera"
+        cmd += ["--arm", "left" if body.get("arm") == "left" else "right"]
+        reply = self._to_manual()
+        if not reply.startswith("OK"):
+            return reply
+        with self.lock:
+            self.procs["follow"] = subprocess.Popen(cmd, cwd=str(script.parent))
+        return "OK follow started: a window opens; stand so the cameras see you, then press C to set your zero"
+
+    def voice_action(self, body):
+        action = str(body.get("action", ""))
+        with self.lock:
+            if action == "stop":
+                self.stop_proc("voice")
+                return "OK voice assistant stopped"
+            if self.running("voice"):
+                return "OK voice assistant already running"
+            script = self.script("voice_assistant.py")
+            if script is None:
+                return "ERR voice_assistant.py not found next to this file or in laptop/"
+            cmd = [sys.executable, str(script), "--panel", f"http://127.0.0.1:{self.web_port}"]
+            if body.get("wake") is False:
+                cmd.append("--no-wake")
+            self.procs["voice"] = subprocess.Popen(cmd, cwd=str(script.parent))
+        return "OK voice assistant starting (the first start loads the speech model, ~20 s)"
+
+    def stop_all(self):
+        for name in list(self.procs):
+            self.stop_proc(name)
+
     def state(self):
-        out = {"pi_host": f"{self.host}:{self.port}", "xo_running": self.xo_running()}
+        out = {"pi_host": f"{self.host}:{self.port}", "xo_running": self.running("xo"),
+               "follow_running": self.running("follow"), "voice_running": self.running("voice")}
         try:
             reply = self.ask("STATUS", 10)
             out["status"] = json.loads(reply[3:]) if reply.startswith("OK ") else None
@@ -132,7 +210,7 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <div class="modes">
 <button data-mode="manual">Manual</button><button data-mode="xo">XO game</button>
 <button data-mode="mirror">Mirror Leader</button><button data-mode="learn">Learn</button>
-<button data-mode="repeat">Repeat</button></div>
+<button data-mode="repeat">Repeat</button><button data-mode="follow">Follow me</button></div>
 <div class="hint">One mode at a time. Switching stops the previous one first; the arm holds its last pose.</div></section>
 
 <section class="card" id="sManual"><h2>Manual</h2>
@@ -147,6 +225,15 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <span class="pill" id="pXo">not running</span></div>
 <div class="hint">The game window opens on this computer (camera and model). You are X; place a piece, then press SPACE in that window.</div></section>
 
+<section class="card" id="sFollow" hidden><h2>Follow me (two cameras)</h2>
+<div class="row"><span class="pill">front camera (hand)</span><input id="handCam" type="number" min="-1" max="9" value="1" style="width:70px">
+<span class="pill">side camera (arm)</span><input id="sideCam" type="number" min="-1" max="9" value="0" style="width:70px">
+<select id="armSide"><option value="right">my right arm</option><option value="left">my left arm</option></select></div>
+<div class="row" style="margin-top:10px"><button id="folStart">Start following</button><button id="folStop">Stop following</button>
+<span class="pill" id="pFol2">not running</span></div>
+<div class="hint">Front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
+In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one joint, Q = quit. -1 turns a camera off. The arm only moves through the Pi.</div></section>
+
 <section class="card" id="sLearn" hidden><h2>Learn</h2>
 <div class="row"><input id="learnName" placeholder="motion name, e.g. wave" size="22">
 <button id="learnStart">Start recording</button><button id="learnStop">Stop and save</button></div>
@@ -159,6 +246,11 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <div class="row"><button id="acc1">Mode 1</button><button id="acc2">Mode 2</button><span class="pill" id="pAcc">no ESP</span></div>
 <div class="hint">The Pi runs a TCP server on 5005; the ESP connects to it. Works in every mode.</div></section>
 
+<section class="card"><h2>Voice assistant</h2>
+<div class="row"><button id="vStart">Start listening</button><button id="vStop">Stop listening</button>
+<label class="pill"><input type="checkbox" id="vWake" checked> say "mirror" first</label><span class="pill" id="pVoice">off</span></div>
+<div class="hint">Say e.g. "mirror, home", "mirror, dance", "mirror, follow me", "mirror, mirror the leader", "mirror, play a game", "mirror, accessory one", "mirror, repeat wave". "Stop" always works, without the word mirror. It only talks to the Pi (through this panel).</div></section>
+
 <section class="card"><button class="stop" id="stop">STOP EVERYTHING</button></section>
 <section class="card"><h2>Log</h2><div id="log"></div></section>
 </main>
@@ -167,12 +259,13 @@ const $=s=>document.querySelector(s);let placeMode=false,state={};
 const log=t=>{const l=$('#log');l.textContent+=new Date().toLocaleTimeString()+'  '+t+'\\n';l.scrollTop=l.scrollHeight};
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Panel':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json()}
 async function cmd(line){log('> '+line);const r=await api('/api/cmd',{line});log(r.reply);refresh();return r.reply}
-function show(mode){for(const [m,id] of [['manual','sManual'],['xo','sXo'],['learn','sLearn'],['repeat','sRepeat']])$('#'+id).hidden=(m!==mode);
+function show(mode){for(const [m,id] of [['manual','sManual'],['xo','sXo'],['follow','sFollow'],['learn','sLearn'],['repeat','sRepeat']])$('#'+id).hidden=(m!==mode);
  document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode))}
 let chosen='manual';
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=async()=>{const m=b.dataset.mode;chosen=m;show(m);
  if(m==='manual')await cmd('MODE MANUAL');
  if(m==='mirror')await cmd('MODE MIRROR');
+ if(m==='follow'){return}
  if(m==='xo'){log('> start the XO game');const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()}});
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>cmd(b.dataset.cmd));
 for(let i=0;i<9;i++){const b=document.createElement('button');b.textContent=''+(Math.floor(i/3)+1)+(i%3+1);b.onclick=()=>cmd((placeMode?'PLAY ':'SQ ')+i);$('#grid').appendChild(b)}
@@ -180,6 +273,10 @@ $('#sqMove').onclick=()=>{placeMode=false;$('#sqMove').classList.add('on');$('#s
 $('#sqPlay').onclick=()=>{placeMode=true;$('#sqPlay').classList.add('on');$('#sqMove').classList.remove('on')};
 $('#xoStart').onclick=async()=>{const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()};
 $('#xoStop').onclick=async()=>{const r=await api('/api/xo',{action:'stop'});log(r.reply);refresh()};
+$('#folStart').onclick=async()=>{const r=await api('/api/follow',{action:'start',hand_cam:+$('#handCam').value,side_cam:+$('#sideCam').value,arm:$('#armSide').value});log(r.reply);refresh()};
+$('#folStop').onclick=async()=>{const r=await api('/api/follow',{action:'stop'});log(r.reply);refresh()};
+$('#vStart').onclick=async()=>{const r=await api('/api/voice',{action:'start',wake:$('#vWake').checked});log(r.reply);refresh()};
+$('#vStop').onclick=async()=>{const r=await api('/api/voice',{action:'stop'});log(r.reply);refresh()};
 $('#learnStart').onclick=()=>{const n=$('#learnName').value.trim();if(!n){log('type a name first');return}cmd('MODE LEARN '+n)};
 $('#learnStop').onclick=()=>cmd('MODE MANUAL');
 $('#repStart').onclick=()=>{const n=$('#motionSel').value;if(n)cmd('MODE REPEAT '+n)};
@@ -192,13 +289,15 @@ async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi
  pill('#pPi','Pi: '+s.pi_host,'ok');
  pill('#pFol','Follower: '+(st.follower_ping?'reachable':'no ping'),st.follower_ping?'ok':'bad');
  const age=st.leader_age_s;pill('#pLead','Leader: '+(age===null?'no packets yet':(age<2?'live':age+' s ago')),age!==null&&age<2?'ok':'');
- const mode=s.xo_running?'xo game':st.mode+(st.name?' '+st.name:'');pill('#pMode','mode: '+mode);
+ const mode=s.xo_running?'xo game':s.follow_running?'follow me':st.mode+(st.name?' '+st.name:'');pill('#pMode','mode: '+mode);
  const acc=await api('/api/cmd',{line:'ACC'});let a=null;try{a=JSON.parse(acc.reply.slice(3))}catch(e){}
  pill('#pAcc',a?(a.clients.length?('ESP connected, mode '+a.mode+(a.confirmed===a.mode?' confirmed':'')):'no ESP connected'):'not enabled on the Pi',a&&a.clients.length?'ok':'');
  pill('#pXo',s.xo_running?'running':'not running',s.xo_running?'ok':'');
+ pill('#pFol2',s.follow_running?'running':'not running',s.follow_running?'ok':'');pill('#pVoice',s.voice_running?'listening':'off',s.voice_running?'ok':'');
  const sel=$('#motionSel');const cur=sel.value;if(sel.options.length!==st.motions.length){sel.innerHTML='';st.motions.forEach(m=>{const o=document.createElement('option');o.textContent=m;sel.appendChild(o)});sel.value=cur}
  if(s.xo_running&&chosen!=='xo'){chosen='xo';show('xo')}
- if(!s.xo_running&&st.mode!=='manual'&&st.mode!==chosen){chosen=st.mode;show(st.mode==='mirror'?'mirror':st.mode)}}
+ if(s.follow_running&&chosen!=='follow'){chosen='follow';show('follow')}
+ if(!s.xo_running&&!s.follow_running&&chosen!=='follow'&&st.mode!=='manual'&&st.mode!==chosen){chosen=st.mode;show(st.mode==='mirror'?'mirror':st.mode)}}
 show('manual');refresh();setInterval(refresh,2000);
 </script></body></html>
 """
@@ -235,6 +334,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, json.dumps({"reply": "ERR bad request"}))
         if self.path == "/api/cmd":
             reply = self.panel.command(str(body.get("line", "")))
+        elif self.path == "/api/follow":
+            reply = self.panel.follow_action(body)
+        elif self.path == "/api/voice":
+            reply = self.panel.voice_action(body)
         elif self.path == "/api/xo":
             reply = self.panel.xo_action(str(body.get("action", "")))
         else:
@@ -250,7 +353,7 @@ def main():
     ap.add_argument("--web-port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
-    Handler.panel = Panel(args.pi, args.pi_port)
+    Handler.panel = Panel(args.pi, args.pi_port, args.web_port)
     server = ThreadingHTTPServer(("127.0.0.1", args.web_port), Handler)
     url = f"http://127.0.0.1:{args.web_port}"
     print(f"Control panel at {url}  ->  Pi {args.pi}:{args.pi_port}   (Ctrl+C to quit)", flush=True)
@@ -261,7 +364,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        Handler.panel.stop_xo()
+        Handler.panel.stop_all()
 
 
 if __name__ == "__main__":
