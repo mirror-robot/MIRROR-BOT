@@ -55,6 +55,7 @@ import leader_udp_test as L
 PORT = 5050
 DANCE_SPEED_DPS = 170.0              # the dance is quick
 GESTURE_SPEED_DPS = 150.0
+GESTURE_SCALE = 2.2                  # how big the gestures are (1.0 = the first, tiny version); lower it if a joint hits its end
 STRAIGHT_NAME = "pose_straight"
 JOINT_INDEX = {"base": 0, "shoulder": 1, "elbow": 2, "wrist": 3, "roll": 4, "grip": 5}
 STEP_S = 0.02                       # one packet every 20 ms while moving
@@ -221,7 +222,7 @@ class Arm:
         def pose(**offset):
             pulses = list(home)
             for joint, value in offset.items():
-                pulses[JOINT_INDEX[joint]] += value
+                pulses[JOINT_INDEX[joint]] += value if joint == "grip" else round(value * GESTURE_SCALE)
             pulses = [max(600, min(2400, v)) for v in pulses]
             return list(L.pulse_targets_to_deltas(pulses))
 
