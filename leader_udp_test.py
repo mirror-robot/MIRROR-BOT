@@ -22,6 +22,27 @@ DIRECTION = (1, 1, -1, -1, 1, 1)
 LEADER_ENDPOINT = ("192.168.1.10", 5006)
 PI_LISTEN_ENDPOINT = ("0.0.0.0", 5005)
 FOLLOWER_ENDPOINT = ("192.168.1.9", 5007)
+HOTSPOT_GATEWAY = "172.20.10.1"                        # an iPhone Personal Hotspot is always 172.20.10.0/28, gateway .1
+HOTSPOT_LEADER_ENDPOINT = ("172.20.10.10", 5006)       # the boards take these fixed addresses on the hotspot
+HOTSPOT_FOLLOWER_ENDPOINT = ("172.20.10.9", 5007)
+
+
+def on_hotspot() -> bool:
+    """True when this computer reaches the network through the iPhone hotspot. MIRROR_NET=hotspot|router forces it."""
+    forced = os.environ.get("MIRROR_NET", "").lower()
+    if forced in ("hotspot", "router"):
+        return forced == "hotspot"
+    try:
+        import subprocess
+        routes = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True,
+                                timeout=2).stdout
+    except Exception:                                   # not Linux, no `ip`: assume the home router
+        return False
+    return f"via {HOTSPOT_GATEWAY}" in routes
+
+
+if on_hotspot():
+    LEADER_ENDPOINT, FOLLOWER_ENDPOINT = HOTSPOT_LEADER_ENDPOINT, HOTSPOT_FOLLOWER_ENDPOINT
 MOTIONS_DIR = Path(__file__).resolve().parent / "motions"
 MOTION_FORMAT = 1
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")

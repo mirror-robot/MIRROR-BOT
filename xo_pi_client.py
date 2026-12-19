@@ -16,11 +16,30 @@ Board string: 9 characters row by row, X, O and '.' for empty. The arm plays O, 
 import argparse
 import json
 import platform
+import os
 import socket
 import subprocess
 import sys
 
-HOST, PORT = "192.168.1.11", 5050
+PORT = 5050
+CANDIDATE_HOSTS = ("192.168.1.11", "172.20.10.11")      # the home router, then the iPhone hotspot
+
+
+def find_host(candidates=CANDIDATE_HOSTS, port=PORT):
+    """The Pi's address: MIRROR_PI if set, else the first candidate whose server answers (0.6 s each)."""
+    forced = os.environ.get("MIRROR_PI")
+    if forced:
+        return forced
+    for host in candidates:
+        try:
+            socket.create_connection((host, port), timeout=0.6).close()
+            return host
+        except OSError:
+            continue
+    return candidates[0]
+
+
+HOST = find_host()
 
 
 def ask(host, port, line, timeout=120.0):

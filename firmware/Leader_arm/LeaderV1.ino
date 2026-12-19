@@ -11,7 +11,6 @@ constexpr int SDA_PIN = 22;
 constexpr int SCL_PIN = 21;
 constexpr uint32_t I2C_HZ = 100000;
 
-const IPAddress PI_IP(192, 168, 1, 11);
 constexpr uint16_t PI_PORT = 5005;
 constexpr uint16_t LEADER_PORT = 5006;
 constexpr uint8_t MUX_ADDR = 0x70;
@@ -28,6 +27,54 @@ uint16_t lastAngles[JOINT_COUNT] = {};
 uint16_t referenceAngles[JOINT_COUNT] = {};
 bool haveAngle[JOINT_COUNT] = {};
 bool referenceCaptured[JOINT_COUNT] = {};
+
+// ---- network profile: home router (DHCP, Pi at 192.168.1.11) OR iPhone hotspot (fixed address, Pi at 172.20.10.11).
+// The board joins with DHCP first. If the gateway is the iPhone's (172.20.10.1) it switches to its fixed hotspot
+// address; otherwise nothing changes. Same Wi-Fi name and password on both networks.
+const IPAddress ROUTER_PI_IP(192, 168, 1, 11);
+const IPAddress HOTSPOT_PI_IP(172, 20, 10, 11);
+const IPAddress HOTSPOT_GATEWAY(172, 20, 10, 1);
+const IPAddress HOTSPOT_MASK(255, 255, 255, 240);
+const IPAddress HOTSPOT_SELF(172, 20, 10, 10);
+IPAddress PI_IP = ROUTER_PI_IP;
+bool staticApplied = false;
+bool profileDone = false;
+unsigned long lostSinceMs = 0;
+
+// Call while Wi-Fi is down. After 20 s without Wi-Fi on a fixed address, go back to DHCP (we may be back on the router).
+void noteNetworkLost() {
+  profileDone = false;
+  if (lostSinceMs == 0) lostSinceMs = millis();
+  if (staticApplied && millis() - lostSinceMs > 20000) {
+    WiFi.disconnect();
+    WiFi.config(IPAddress(0, 0, 0, 0), IPAddress(0, 0, 0, 0), IPAddress(0, 0, 0, 0));
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    staticApplied = false;
+    lostSinceMs = millis();
+  }
+}
+
+// Call while Wi-Fi is up. Returns false while it is reconnecting with the fixed address.
+bool settleNetworkProfile() {
+  lostSinceMs = 0;
+  if (profileDone) return true;
+  if (!staticApplied && WiFi.gatewayIP() == HOTSPOT_GATEWAY) {
+    PI_IP = HOTSPOT_PI_IP;
+    if (WiFi.localIP() != HOTSPOT_SELF) {
+      WiFi.disconnect();
+      WiFi.config(HOTSPOT_SELF, HOTSPOT_GATEWAY, HOTSPOT_MASK);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      staticApplied = true;
+      return false;
+    }
+  } else if (staticApplied) {
+    PI_IP = HOTSPOT_PI_IP;
+  } else {
+    PI_IP = ROUTER_PI_IP;
+  }
+  profileDone = true;
+  return true;
+}
 
 void put16(uint8_t *out, uint16_t value) {
   out[0] = uint8_t(value);
@@ -96,8 +143,14 @@ void setup() {
 
 void loop() {
   if (WiFi.status() != WL_CONNECTED) {
+    noteNetworkLost();
     if (udpReady) udp.stop();
     udpReady = false;
+    delay(100);
+    return;
+  }
+
+  if (!settleNetworkProfile()) {
     delay(100);
     return;
   }

@@ -9,7 +9,53 @@
 const char* WIFI_SSID = "YOUR_WIFI_SSID";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
-const char* PI_IP = "192.168.1.11";
+// ---- network profile: home router (DHCP, Pi at 192.168.1.11) OR iPhone hotspot (fixed address, Pi at 172.20.10.11).
+// The board joins with DHCP first. If the gateway is the iPhone's (172.20.10.1) it switches to its fixed hotspot
+// address; otherwise nothing changes. Same Wi-Fi name and password on both networks.
+const IPAddress ROUTER_PI_IP(192, 168, 1, 11);
+const IPAddress HOTSPOT_PI_IP(172, 20, 10, 11);
+const IPAddress HOTSPOT_GATEWAY(172, 20, 10, 1);
+const IPAddress HOTSPOT_MASK(255, 255, 255, 240);
+const IPAddress HOTSPOT_SELF(172, 20, 10, 13);
+IPAddress PI_IP = ROUTER_PI_IP;
+bool staticApplied = false;
+bool profileDone = false;
+unsigned long lostSinceMs = 0;
+
+// Call while Wi-Fi is down. After 20 s without Wi-Fi on a fixed address, go back to DHCP (we may be back on the router).
+void noteNetworkLost() {
+  profileDone = false;
+  if (lostSinceMs == 0) lostSinceMs = millis();
+  if (staticApplied && millis() - lostSinceMs > 20000) {
+    WiFi.disconnect();
+    WiFi.config(IPAddress(0, 0, 0, 0), IPAddress(0, 0, 0, 0), IPAddress(0, 0, 0, 0));
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    staticApplied = false;
+    lostSinceMs = millis();
+  }
+}
+
+// Call while Wi-Fi is up. Returns false while it is reconnecting with the fixed address.
+bool settleNetworkProfile() {
+  lostSinceMs = 0;
+  if (profileDone) return true;
+  if (!staticApplied && WiFi.gatewayIP() == HOTSPOT_GATEWAY) {
+    PI_IP = HOTSPOT_PI_IP;
+    if (WiFi.localIP() != HOTSPOT_SELF) {
+      WiFi.disconnect();
+      WiFi.config(HOTSPOT_SELF, HOTSPOT_GATEWAY, HOTSPOT_MASK);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      staticApplied = true;
+      return false;
+    }
+  } else if (staticApplied) {
+    PI_IP = HOTSPOT_PI_IP;
+  } else {
+    PI_IP = ROUTER_PI_IP;
+  }
+  profileDone = true;
+  return true;
+}
 const uint16_t PI_PORT = 5005;
 
 WiFiClient client;
@@ -58,21 +104,27 @@ bool applyMode(int mode) {
   return false;
 }
 
-void ensureWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
+// true when Wi-Fi is up and the network profile (router / hotspot) is settled
+bool ensureWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return settleNetworkProfile();
+  }
+  noteNetworkLost();
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("Connecting WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
+    noteNetworkLost();
   }
   Serial.printf("\nWiFi OK, ESP IP: %s\n", WiFi.localIP().toString().c_str());
+  return false;                                           // the next loop settles the profile
 }
 
 void ensurePiConnection() {
   if (client.connected()) return;
   client.stop();
-  Serial.printf("Connecting to Pi %s:%u...\n", PI_IP, PI_PORT);
+  Serial.printf("Connecting to Pi %s:%u...\n", PI_IP.toString().c_str(), PI_PORT);
   if (client.connect(PI_IP, PI_PORT)) {
     Serial.println("Connected to Pi");
   } else {
@@ -94,7 +146,10 @@ void setup() {
 }
 
 void loop() {
-  ensureWiFi();
+  if (!ensureWiFi()) {
+    delay(100);
+    return;
+  }
   ensurePiConnection();
 
   static String line = "";

@@ -111,3 +111,23 @@ class MotionFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkProfileTest(unittest.TestCase):
+    def test_forced_hotspot_and_router(self):
+        import os
+        old = os.environ.get("MIRROR_NET")
+        try:
+            os.environ["MIRROR_NET"] = "hotspot"
+            self.assertTrue(controller.on_hotspot())
+            os.environ["MIRROR_NET"] = "router"
+            self.assertFalse(controller.on_hotspot())
+        finally:
+            if old is None:
+                os.environ.pop("MIRROR_NET", None)
+            else:
+                os.environ["MIRROR_NET"] = old
+
+    def test_hotspot_addresses_keep_the_same_last_numbers(self):
+        self.assertEqual(controller.HOTSPOT_FOLLOWER_ENDPOINT[0].split(".")[-1], controller.FOLLOWER_ENDPOINT[0].split(".")[-1])
+        self.assertEqual(controller.HOTSPOT_LEADER_ENDPOINT[0].split(".")[-1], controller.LEADER_ENDPOINT[0].split(".")[-1])
