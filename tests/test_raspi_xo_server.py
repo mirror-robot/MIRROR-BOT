@@ -302,9 +302,9 @@ class LiveModeTest(ModesTest):
         self.modes.set("live")
         target = self.modes.live_command(["999", "-999", "0", "0", "999", "7"])
         home = self.arm.target("xo_home")
-        self.assertEqual(target[0], home[0] + 3500)
-        self.assertEqual(target[1], home[1] - 3000)
-        self.assertEqual(target[4], home[4] + 6000)
+        self.assertEqual(target[0], home[0] + round(S.LIVE_LIMIT_DEG[0] * 100))
+        self.assertEqual(target[1], home[1] - round(S.LIVE_LIMIT_DEG[1] * 100))
+        self.assertEqual(target[4], home[4] + round(S.LIVE_LIMIT_DEG[4] * 100))
         closed = L.pulse_targets_to_deltas([1998, 2471, 2780, 2780, 1358, S.GRIP_CLOSED_US])[5]
         self.assertEqual(target[5], closed)                              # gripper fraction clamps at 1
 

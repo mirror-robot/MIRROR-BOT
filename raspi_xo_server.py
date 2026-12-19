@@ -62,7 +62,7 @@ STEP_S = 0.02                       # one packet every 20 ms while moving
 GRIP_CLOSED_US = 1359               # gripper pulse when holding a piece (X-O calibration)
 HOME_NAME, PICK_NAME, MID_NAME = "xo_home", "xo_pick", "xo_mid"
 # LIVE mode (hand / arm tracking from the laptop): TARGET gives offsets from the XO home pose.
-LIVE_LIMIT_DEG = (35.0, 30.0, 30.0, 30.0, 60.0)      # base, shoulder, elbow, wrist pitch, wrist roll: max offset
+LIVE_LIMIT_DEG = (45.0, 40.0, 40.0, 40.0, 70.0)      # base, shoulder, elbow, wrist pitch, wrist roll: max offset
 # Mirror/learn only: joints whose Leader direction is reversed (base, shoulder, ELBOW=forearm, wrist pitch, roll, grip).
 # Done here, not in the Follower, so XO, manual poses, live follow and saved motions keep working unchanged.
 MIRROR_FLIP = (False, False, True, False, False, False)
