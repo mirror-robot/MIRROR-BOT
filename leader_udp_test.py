@@ -19,30 +19,48 @@ JOINTS = ("Base", "Shoulder", "Elbow", "Forearm", "Wrist", "Gripper")
 HOME_PULSE_US = (1998, 2471, 2780, 2780, 1358, 1667)
 PULSE_US_PER_DEGREE = 2000.0 / 180.0
 DIRECTION = (1, 1, -1, -1, 1, 1)
-LEADER_ENDPOINT = ("192.168.1.10", 5006)
 PI_LISTEN_ENDPOINT = ("0.0.0.0", 5005)
-FOLLOWER_ENDPOINT = ("192.168.1.9", 5007)
-HOTSPOT_GATEWAY = "172.20.10.1"                        # an iPhone Personal Hotspot is always 172.20.10.0/28, gateway .1
-HOTSPOT_LEADER_ENDPOINT = ("172.20.10.10", 5006)       # the boards take these fixed addresses on the hotspot
-HOTSPOT_FOLLOWER_ENDPOINT = ("172.20.10.9", 5007)
+ROUTER_PREFIX = "192.168.1"                          # the home router; anything else is a phone hotspot
+HOTSPOT_PREFIX = "172.20.10"                         # fallback guess (iPhone) when MIRROR_NET=hotspot and no route is found
+PI_LAST, LEADER_LAST, FOLLOWER_LAST = 11, 10, 9      # the last number of each device on EVERY network
 
 
-def on_hotspot() -> bool:
-    """True when this computer reaches the network through the iPhone hotspot. MIRROR_NET=hotspot|router forces it."""
-    forced = os.environ.get("MIRROR_NET", "").lower()
-    if forced in ("hotspot", "router"):
-        return forced == "hotspot"
+def network_prefix() -> str:
+    """First three numbers of the network this computer is on (from the default route's gateway).
+    MIRROR_PREFIX=a.b.c forces it; MIRROR_NET=router|hotspot forces the home router / iPhone prefix."""
+    forced = os.environ.get("MIRROR_PREFIX", "").strip()
+    if re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", forced):
+        return forced
+    net = os.environ.get("MIRROR_NET", "").lower()
+    if net == "router":
+        return ROUTER_PREFIX
+    if net == "hotspot":
+        return HOTSPOT_PREFIX
     try:
         import subprocess
         routes = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True,
                                 timeout=2).stdout
     except Exception:                                   # not Linux, no `ip`: assume the home router
-        return False
-    return f"via {HOTSPOT_GATEWAY}" in routes
+        return ROUTER_PREFIX
+    return prefix_from_routes(routes)
 
 
-if on_hotspot():
-    LEADER_ENDPOINT, FOLLOWER_ENDPOINT = HOTSPOT_LEADER_ENDPOINT, HOTSPOT_FOLLOWER_ENDPOINT
+def prefix_from_routes(routes: str) -> str:
+    match = re.search(r"via (\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}", routes)
+    return match.group(1) if match else ROUTER_PREFIX
+
+
+def on_hotspot() -> bool:
+    return network_prefix() != ROUTER_PREFIX
+
+
+def endpoints(prefix: str):
+    return (prefix + f".{LEADER_LAST}", 5006), (prefix + f".{FOLLOWER_LAST}", 5007), prefix + f".{PI_LAST}"
+
+
+NETWORK_PREFIX = network_prefix()
+LEADER_ENDPOINT, FOLLOWER_ENDPOINT, PI_ADDRESS = endpoints(NETWORK_PREFIX)
+HOTSPOT_LEADER_ENDPOINT, HOTSPOT_FOLLOWER_ENDPOINT = LEADER_ENDPOINT, FOLLOWER_ENDPOINT
 MOTIONS_DIR = Path(__file__).resolve().parent / "motions"
 MOTION_FORMAT = 1
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")

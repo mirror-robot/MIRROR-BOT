@@ -128,6 +128,16 @@ class NetworkProfileTest(unittest.TestCase):
             else:
                 os.environ["MIRROR_NET"] = old
 
+    def test_any_hotspot_prefix_gives_the_same_last_numbers(self):
+        for prefix in ("192.168.43", "172.20.10", "10.1.2", "192.168.1"):
+            leader, follower, pi = controller.endpoints(prefix)
+            self.assertEqual((leader[0], follower[0], pi), (prefix + ".10", prefix + ".9", prefix + ".11"))
+
+    def test_prefix_comes_from_the_default_route(self):
+        self.assertEqual(controller.prefix_from_routes("default via 192.168.43.1 dev wlan0 proto dhcp"), "192.168.43")
+        self.assertEqual(controller.prefix_from_routes("default via 172.20.10.1 dev wlan0"), "172.20.10")
+        self.assertEqual(controller.prefix_from_routes(""), "192.168.1")
+
     def test_hotspot_addresses_keep_the_same_last_numbers(self):
         self.assertEqual(controller.HOTSPOT_FOLLOWER_ENDPOINT[0].split(".")[-1], controller.FOLLOWER_ENDPOINT[0].split(".")[-1])
         self.assertEqual(controller.HOTSPOT_LEADER_ENDPOINT[0].split(".")[-1], controller.LEADER_ENDPOINT[0].split(".")[-1])

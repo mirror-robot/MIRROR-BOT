@@ -121,6 +121,10 @@ class Arm:
         self.follower, self.dry, self.speed = follower, dry, speed_dps
         self.motions_dir = Path(motions_dir or L.MOTIONS_DIR)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:        # the Follower only accepts packets FROM <prefix>.11, so send from that address, not the DHCP one
+            self.sock.bind((L.PI_ADDRESS, 0))
+        except OSError:
+            pass    # not on this computer (laptop dry runs, tests): use whatever address the system picks
         self.seq = L.SequenceGenerator()
         self.deltas = [0] * 6                      # where the Follower is now (it boots at its home = 0)
         self.pose = "boot"

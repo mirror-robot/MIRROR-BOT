@@ -28,14 +28,16 @@ uint16_t referenceAngles[JOINT_COUNT] = {};
 bool haveAngle[JOINT_COUNT] = {};
 bool referenceCaptured[JOINT_COUNT] = {};
 
-// ---- network profile: home router (DHCP, Pi at 192.168.1.11) OR iPhone hotspot (fixed address, Pi at 172.20.10.11).
-// The board joins with DHCP first. If the gateway is the iPhone's (172.20.10.1) it switches to its fixed hotspot
-// address; otherwise nothing changes. Same Wi-Fi name and password on both networks.
+// ---- network profile: home router (DHCP, Pi at 192.168.1.11) OR ANY phone hotspot (iPhone, Samsung, ...).
+// The board joins with DHCP first. If the gateway is NOT the home router's, it is a hotspot: the board keeps the
+// gateway's first three numbers and takes the fixed last number below (Pi is always .11), so the same firmware works
+// on 172.20.10.x, 192.168.43.x or whatever the phone picks. Same Wi-Fi name and password everywhere.
+const IPAddress ROUTER_GATEWAY(192, 168, 1, 1);
 const IPAddress ROUTER_PI_IP(192, 168, 1, 11);
-const IPAddress HOTSPOT_PI_IP(172, 20, 10, 11);
-const IPAddress HOTSPOT_GATEWAY(172, 20, 10, 1);
-const IPAddress HOTSPOT_MASK(255, 255, 255, 240);
-const IPAddress HOTSPOT_SELF(172, 20, 10, 10);
+constexpr uint8_t PI_LAST = 11;
+constexpr uint8_t SELF_LAST = 10;
+IPAddress hotspotGateway(0, 0, 0, 0);
+IPAddress hotspotMask(255, 255, 255, 0);
 IPAddress PI_IP = ROUTER_PI_IP;
 bool staticApplied = false;
 bool profileDone = false;
@@ -58,17 +60,22 @@ void noteNetworkLost() {
 bool settleNetworkProfile() {
   lostSinceMs = 0;
   if (profileDone) return true;
-  if (!staticApplied && WiFi.gatewayIP() == HOTSPOT_GATEWAY) {
-    PI_IP = HOTSPOT_PI_IP;
-    if (WiFi.localIP() != HOTSPOT_SELF) {
+  const IPAddress gw = WiFi.gatewayIP();
+  if (!staticApplied && gw != ROUTER_GATEWAY && gw[0] != 0 && gw[3] == 1) {
+    hotspotGateway = gw;
+    hotspotMask = WiFi.subnetMask();
+    if (hotspotMask[0] == 0) hotspotMask = IPAddress(255, 255, 255, 0);
+    PI_IP = IPAddress(gw[0], gw[1], gw[2], PI_LAST);
+    const IPAddress self(gw[0], gw[1], gw[2], SELF_LAST);
+    if (WiFi.localIP() != self) {
       WiFi.disconnect();
-      WiFi.config(HOTSPOT_SELF, HOTSPOT_GATEWAY, HOTSPOT_MASK);
+      WiFi.config(self, hotspotGateway, hotspotMask);
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
       staticApplied = true;
       return false;
     }
   } else if (staticApplied) {
-    PI_IP = HOTSPOT_PI_IP;
+    PI_IP = IPAddress(hotspotGateway[0], hotspotGateway[1], hotspotGateway[2], PI_LAST);
   } else {
     PI_IP = ROUTER_PI_IP;
   }

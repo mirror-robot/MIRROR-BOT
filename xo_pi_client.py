@@ -25,12 +25,24 @@ PORT = 5050
 CANDIDATE_HOSTS = ("192.168.1.11", "172.20.10.11")      # the home router, then the iPhone hotspot
 
 
+def _own_network_pi():
+    """<first three numbers of THIS computer's address>.11: the Pi's address on whatever network we are on."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))            # no packet is sent; it only picks our own address
+            return probe.getsockname()[0].rsplit(".", 1)[0] + ".11"
+    except OSError:
+        return None
+
+
 def find_host(candidates=CANDIDATE_HOSTS, port=PORT):
     """The Pi's address: MIRROR_PI if set, else the first candidate whose server answers (0.6 s each)."""
     forced = os.environ.get("MIRROR_PI")
     if forced:
         return forced
-    for host in candidates:
+    for host in (_own_network_pi(),) + tuple(candidates):
+        if not host:
+            continue
         try:
             socket.create_connection((host, port), timeout=0.6).close()
             return host
