@@ -248,15 +248,14 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <span class="pill" id="pXo">not running</span></div>
 <div class="hint">The game window opens on this computer (camera and model). You are X; place a piece, then press SPACE in that window.</div></section>
 
-<section class="card" id="sFollow" hidden><h2>Follow me (two cameras)</h2>
-<div class="row"><select id="folStyle"><option value="hands">Two hands: left hand = 3 motors, right hand = 3 motors (one camera)</option><option value="puppet">Puppet: two cameras, copy my whole arm</option><option value="reach">Reach: one camera, the claw chases my hand</option></select></div>
-<div class="row" style="margin-top:8px"><span class="pill">front camera (hand)</span><input id="handCam" type="number" min="-1" max="9" value="1" style="width:70px">
-<span class="pill">side camera (arm)</span><input id="sideCam" type="number" min="-1" max="9" value="0" style="width:70px">
-<select id="armSide"><option value="right">my right arm</option><option value="left">my left arm</option></select></div>
-<div class="row" style="margin-top:10px"><button id="folStart">Start following</button><button id="folStop">Stop following</button>
+<section class="card" id="sFollow" hidden><h2>Follow me: 3 motors per hand</h2>
+<div class="row"><span class="pill">camera</span><input id="handCam" type="number" min="0" max="9" value="1" style="width:70px">
+<button id="folStart">Start following</button><button id="folStop">Stop following</button>
 <span class="pill" id="pFol2">not running</span></div>
-<div class="hint"><b>Two hands</b> (front camera only, press C with both hands up first): <b>LEFT hand</b>: slide left/right = base, twist = wrist roll, open hand / fist = gripper open / closed. <b>RIGHT hand</b>: raise/lower = shoulder, push toward / pull from the camera = elbow, tilt fingers toward / away from the camera = wrist pitch.<br><b>Reach</b> (only the front camera is used): hand up/down = shoulder, hand nearer/farther from the camera = elbow reaches out/in, left/right = base, twist = wrist roll, pinch = gripper.<br><b>Puppet</b>: front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
-In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one joint, Q = quit. -1 turns a camera off. The arm only moves through the Pi.</div></section>
+<div class="hint"><b>LEFT hand</b> (green): slide left / right = base, twist = wrist roll, open hand / fist = gripper open / closed.<br>
+<b>RIGHT hand</b> (orange): raise / lower = shoulder, push toward / pull from the camera = elbow, tilt fingers toward / away from the camera = wrist pitch.<br>
+In its window: press <b>C</b> with both hands up and open (do this first), SPACE = pause, 1-6 = flip one joint's direction, Q = quit.
+The window says if a hand is NOT SEEN. Keep the hands apart. The arm only moves through the Pi.</div></section>
 
 <section class="card" id="sLearn" hidden><h2>Learn</h2>
 <div class="row"><input id="learnName" placeholder="motion name, e.g. wave" size="22">
@@ -306,7 +305,7 @@ $('#sqMove').onclick=()=>{placeMode=false;$('#sqMove').classList.add('on');$('#s
 $('#sqPlay').onclick=()=>{placeMode=true;$('#sqPlay').classList.add('on');$('#sqMove').classList.remove('on')};
 $('#xoStart').onclick=async()=>{const r=await api('/api/xo',{action:'start'});log(r.reply);refresh()};
 $('#xoStop').onclick=async()=>{const r=await api('/api/xo',{action:'stop'});log(r.reply);refresh()};
-$('#folStart').onclick=async()=>{const r=await api('/api/follow',{action:'start',hand_cam:+$('#handCam').value,side_cam:+$('#sideCam').value,arm:$('#armSide').value,style:$('#folStyle').value});log(r.reply);refresh()};
+$('#folStart').onclick=async()=>{const r=await api('/api/follow',{action:'start',hand_cam:+$('#handCam').value,style:'hands'});log(r.reply);refresh()};
 $('#folStop').onclick=async()=>{const r=await api('/api/follow',{action:'stop'});log(r.reply);refresh()};
 $('#vStart').onclick=async()=>{const r=await api('/api/voice',{action:'start',wake:$('#vWake').checked});log(r.reply);refresh()};
 $('#vStop').onclick=async()=>{const r=await api('/api/voice',{action:'stop'});log(r.reply);refresh()};
