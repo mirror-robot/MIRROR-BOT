@@ -265,9 +265,14 @@ The window says if a hand is NOT SEEN. Keep the hands apart. The arm only moves 
 <section class="card" id="sRepeat" hidden><h2>Repeat</h2>
 <div class="row"><select id="motionSel"></select><button id="repStart">Play it</button></div></section>
 
-<section class="card"><h2>Second ESP (accessory)</h2>
+<section class="card"><h2>Second ESP (accessory): 2 motors</h2>
 <div class="row"><button id="acc1">Mode 1</button><button id="acc2">Mode 2</button><span class="pill" id="pAcc">no ESP</span></div>
-<div class="hint">The Pi runs a TCP server on 5005; the ESP connects to it. Works in every mode.</div></section>
+<div class="row" style="margin-top:12px"><span class="pill" style="min-width:90px">Motor 0</span>
+<input id="m0" type="range" min="0" max="180" value="30" style="flex:1;min-width:200px"><span class="pill" id="m0v" style="min-width:48px">30&deg;</span></div>
+<div class="row" style="margin-top:8px"><span class="pill" style="min-width:90px">Motor 1</span>
+<input id="m1" type="range" min="0" max="180" value="150" style="flex:1;min-width:200px"><span class="pill" id="m1v" style="min-width:48px">150&deg;</span></div>
+<div class="row" style="margin-top:8px"><button id="mBoth">Move both now</button><button id="mMid">Both to 90&deg;</button>
+<span class="hint" style="margin:0">Drag a slider and let go: that motor moves. Works in every mode.</span></div></section>
 
 <section class="card"><h2>Voice assistant</h2>
 <div class="row"><button id="vStart">Start listening</button><button id="vStop">Stop listening</button>
@@ -313,7 +318,14 @@ $('#learnStart').onclick=()=>{const n=$('#learnName').value.trim();if(!n){log('t
 $('#learnStop').onclick=()=>cmd('MODE MANUAL');
 $('#repStart').onclick=()=>{const n=$('#motionSel').value;if(n)cmd('MODE REPEAT '+n)};
 $('#stop').onclick=()=>cmd('STOP');
-$('#acc1').onclick=()=>cmd('ACC 1');$('#acc2').onclick=()=>cmd('ACC 2');
+$('#acc1').onclick=()=>{cmd('ACC 1');setSliders(30,150)};$('#acc2').onclick=()=>{cmd('ACC 2');setSliders(150,45)};
+let sliderBusy=false;
+function setSliders(a,b){$('#m0').value=a;$('#m1').value=b;$('#m0v').textContent=a+'\u00b0';$('#m1v').textContent=b+'\u00b0'}
+for(const [id,vid,idx] of [['#m0','#m0v',0],['#m1','#m1v',1]]){
+ $(id).oninput=()=>{sliderBusy=true;$(vid).textContent=$(id).value+'\u00b0'};
+ $(id).onchange=async()=>{await cmd('ACC SET '+(idx===0?$(id).value+' -':'- '+$(id).value));sliderBusy=false}}
+$('#mBoth').onclick=()=>cmd('ACC SET '+$('#m0').value+' '+$('#m1').value);
+$('#mMid').onclick=()=>{setSliders(90,90);cmd('ACC SET 90 90')};
 function pill(id,text,cls){const e=$(id);e.textContent=text;e.className='pill '+(cls||'')}
 async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi','panel offline','bad');return}
  state=s;const st=s.status;
@@ -323,6 +335,7 @@ async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi
  const age=st.leader_age_s;pill('#pLead','Leader: '+(age===null?'no packets yet':(age<2?'live':age+' s ago')),age!==null&&age<2?'ok':'');
  const mode=s.xo_running?'xo game':s.follow_running?'follow me':st.mode+(st.name?' '+st.name:'');pill('#pMode','mode: '+mode);
  const acc=await api('/api/cmd',{line:'ACC'});let a=null;try{a=JSON.parse(acc.reply.slice(3))}catch(e){}
+ if(a&&a.angles&&!sliderBusy&&a.angles[0]!==null)setSliders(a.angles[0],a.angles[1]);
  pill('#pAcc',a?(a.clients.length?('ESP connected, mode '+a.mode+(a.confirmed===a.mode?' confirmed':'')):'no ESP connected'):'not enabled on the Pi',a&&a.clients.length?'ok':'');
  pill('#pXo',s.xo_running?'running':'not running',s.xo_running?'ok':'');
  $('#vLog').textContent=s.voice_running?((s.voice_log||[]).join('\\n')||'starting... (the speech model takes ~20 s to load)'):'';

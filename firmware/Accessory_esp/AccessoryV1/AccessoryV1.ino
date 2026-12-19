@@ -88,14 +88,42 @@ void setServoAngle(uint8_t channel, float angle) {
   pwm.setPWM(channel, 0, angleToTicks(angle));
 }
 
+int currentAngle0 = 30;
+int currentAngle1 = 150;
+
+// "M 90 45" moves motor 0 to 90 and motor 1 to 45 degrees; "-" keeps a motor where it is. Replies "OK MOVE a b".
+void handleMove(const String& line) {
+  String a = line.substring(2);
+  a.trim();
+  int space = a.indexOf(' ');
+  if (space < 0) return;
+  String first = a.substring(0, space);
+  String second = a.substring(space + 1);
+  second.trim();
+  if (first != "-") {
+    currentAngle0 = constrain(first.toInt(), 0, 180);
+    setServoAngle(CH_MOTOR_0, currentAngle0);
+  }
+  if (second != "-") {
+    currentAngle1 = constrain(second.toInt(), 0, 180);
+    setServoAngle(CH_MOTOR_1, currentAngle1);
+  }
+  Serial.printf("Move %d %d\n", currentAngle0, currentAngle1);
+  client.printf("OK MOVE %d %d\n", currentAngle0, currentAngle1);
+}
+
 bool applyMode(int mode) {
   if (mode == 1) {
+    currentAngle0 = MODE_1.ch0;
+    currentAngle1 = MODE_1.ch1;
     setServoAngle(CH_MOTOR_0, MODE_1.ch0);
     setServoAngle(CH_MOTOR_1, MODE_1.ch1);
     Serial.println("Mode 1 (CH1 up)");
     return true;
   }
   if (mode == 2) {
+    currentAngle0 = MODE_2.ch0;
+    currentAngle1 = MODE_2.ch1;
     setServoAngle(CH_MOTOR_0, MODE_2.ch0);
     setServoAngle(CH_MOTOR_1, MODE_2.ch1);
     Serial.println("Mode 2");
@@ -163,6 +191,8 @@ void loop() {
       } else if (line == "2" || line == "MODE2") {
         applyMode(2);
         client.println("OK MODE 2");
+      } else if (line.startsWith("M ")) {
+        handleMove(line);
       }
       line = "";
     } else {

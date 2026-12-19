@@ -34,6 +34,12 @@ class FakeEsp:
         line, self.buffer = self.buffer.split(b"\n", 1)
         return int(line)
 
+    def read_line(self):
+        while b"\n" not in self.buffer:
+            self.buffer += self.sock.recv(64)
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line.decode()
+
     def answer(self, mode):
         self.sock.sendall(f"OK MODE {mode}\n".encode())
 
@@ -88,6 +94,39 @@ class AccessoryTest(unittest.TestCase):
         self.assertEqual(json.loads(S.handle_line(arm, "ACC", hooks={"ACC": hook})[3:])["mode"], 2)
         self.assertTrue(S.handle_line(arm, "ACC 7", hooks={"ACC": hook}).startswith("ERR"))
         self.assertTrue(S.handle_line(arm, "ACC", hooks=None).startswith("ERR unknown"))   # off without --accessory-port
+
+    def test_both_motors_move_and_a_new_esp_gets_both_angles(self):
+        esp = FakeEsp(self.server.port)
+        esp.read_mode()
+        self.assertEqual(self.server.set_angles(90, 45), 1)
+        self.assertEqual(esp.read_line(), "M 90 45")
+        self.assertEqual(self.server.set_angles(None, 120), 1)          # only motor 1
+        self.assertEqual(esp.read_line(), "M - 120")
+        self.assertEqual(self.server.status()["angles"], [90, 120])
+        esp.sock.sendall(b"OK MOVE 90 120\n")
+        self.assertTrue(wait_for(lambda: self.server.status()["confirmed_angles"] == [90, 120]))
+        esp.sock.close()
+        self.assertTrue(wait_for(lambda: self.server.status()["clients"] == []))
+        again = FakeEsp(self.server.port)
+        self.assertEqual(again.read_line(), "M 90 120")                  # remembered across reconnects
+
+    def test_bad_angles_are_refused(self):
+        for bad in ((181, None), (-1, 5), (None, None), ("x", 1)):
+            with self.assertRaises(ValueError):
+                self.server.set_angles(*bad)
+
+    def test_acc_set_command(self):
+        hook = S.accessory_hook(self.server)
+        arm = S.Arm(("127.0.0.1", 9), dry=True, motions_dir=ROOT / "motions")
+        esp = FakeEsp(self.server.port)
+        esp.read_mode()
+        self.assertTrue(wait_for(lambda: self.server.status()["clients"]))
+        self.assertEqual(S.handle_line(arm, "ACC SET 10 170", hooks={"ACC": hook}), "OK ACC SET 10 170 sent to 1 ESP(s)")
+        self.assertEqual(esp.read_line(), "M 10 170")
+        self.assertEqual(S.handle_line(arm, "ACC SET - 20", hooks={"ACC": hook}), "OK ACC SET - 20 sent to 1 ESP(s)")
+        self.assertEqual(esp.read_line(), "M - 20")
+        for bad in ("ACC SET 200 10", "ACC SET 10", "ACC SET a b"):
+            self.assertTrue(S.handle_line(arm, bad, hooks={"ACC": hook}).startswith("ERR"), bad)
 
 
 if __name__ == "__main__":

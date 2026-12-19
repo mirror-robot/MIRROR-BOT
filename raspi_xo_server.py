@@ -546,10 +546,19 @@ def handle_line(arm, line, modes=None, hooks=None):
 
 
 def accessory_hook(accessory):
-    """The ACC command for handle_line: `ACC` = status, `ACC 1|2` = send that mode."""
+    """The ACC command for handle_line: `ACC` = status, `ACC 1|2` = send that mode,
+    `ACC SET <motor0|-> <motor1|->` = move the two servos to angles 0-180 ("-" keeps one where it is)."""
     def hook(args):
         if not args:
             return "OK " + json.dumps(accessory.status())
+        if args[0].upper() == "SET":
+            if len(args) != 3:
+                return "ERR usage: ACC SET <motor0 0-180 or -> <motor1 0-180 or ->"
+            try:
+                sent = accessory.set_angles(*(None if a == "-" else a for a in args[1:3]))
+            except ValueError as error:
+                return f"ERR {error}"
+            return f"OK ACC SET {args[1]} {args[2]} sent to {sent} ESP(s)" + ("" if sent else " (none connected yet; it will get it on connect)")
         sent = accessory.set_mode(args[0])
         return f"OK ACC {int(args[0])} sent to {sent} ESP(s)" + ("" if sent else " (none connected yet; it will get it on connect)")
     return hook
