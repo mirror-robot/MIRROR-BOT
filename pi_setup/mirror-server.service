@@ -1,0 +1,17 @@
+[Unit]
+Description=MIRROR Raspberry Pi server (X-O, modes, accessory)
+# start after the network is up, so the Wi-Fi script has already added the .11 address
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=iot
+WorkingDirectory=/home/iot/Mirror_robot/MIRROR-BOT
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/bin/python3 /home/iot/Mirror_robot/MIRROR-BOT/raspi_xo_server.py --accessory-port 5005
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
