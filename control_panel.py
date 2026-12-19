@@ -140,8 +140,10 @@ class Panel:
         if "--hand-cam" not in cmd and "--side-cam" not in cmd:
             return "ERR pick at least one camera"
         cmd += ["--arm", "left" if body.get("arm") == "left" else "right"]
-        if body.get("style") == "reach":
-            cmd += ["--style", "reach"]
+        if body.get("style") in ("reach", "puppet", "hands"):
+            cmd += ["--style", body["style"]]
+        if body.get("style", "hands") in ("hands", "reach") and "--hand-cam" not in cmd:
+            return "ERR this style needs the front camera"
         reply = self._to_manual()
         if not reply.startswith("OK"):
             return reply
@@ -247,13 +249,13 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <div class="hint">The game window opens on this computer (camera and model). You are X; place a piece, then press SPACE in that window.</div></section>
 
 <section class="card" id="sFollow" hidden><h2>Follow me (two cameras)</h2>
-<div class="row"><select id="folStyle"><option value="puppet">Puppet: two cameras, copy my whole arm</option><option value="reach">Reach: one camera, the claw chases my hand</option></select></div>
+<div class="row"><select id="folStyle"><option value="hands">Two hands: left hand = 3 motors, right hand = 3 motors (one camera)</option><option value="puppet">Puppet: two cameras, copy my whole arm</option><option value="reach">Reach: one camera, the claw chases my hand</option></select></div>
 <div class="row" style="margin-top:8px"><span class="pill">front camera (hand)</span><input id="handCam" type="number" min="-1" max="9" value="1" style="width:70px">
 <span class="pill">side camera (arm)</span><input id="sideCam" type="number" min="-1" max="9" value="0" style="width:70px">
 <select id="armSide"><option value="right">my right arm</option><option value="left">my left arm</option></select></div>
 <div class="row" style="margin-top:10px"><button id="folStart">Start following</button><button id="folStop">Stop following</button>
 <span class="pill" id="pFol2">not running</span></div>
-<div class="hint"><b>Reach</b> (only the front camera is used): hand up/down = shoulder, hand nearer/farther from the camera = elbow reaches out/in, left/right = base, twist = wrist roll, pinch = gripper.<br><b>Puppet</b>: front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
+<div class="hint"><b>Two hands</b> (front camera only, press C with both hands up first): <b>LEFT hand</b>: slide left/right = base, twist = wrist roll, open hand / fist = gripper open / closed. <b>RIGHT hand</b>: raise/lower = shoulder, push toward / pull from the camera = elbow, tilt fingers toward / away from the camera = wrist pitch.<br><b>Reach</b> (only the front camera is used): hand up/down = shoulder, hand nearer/farther from the camera = elbow reaches out/in, left/right = base, twist = wrist roll, pinch = gripper.<br><b>Puppet</b>: front camera: hand left/right = base, hand tilt = wrist roll, pinch = gripper. Side camera: upper arm = shoulder, elbow bend = elbow, hand angle = wrist pitch.
 In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one joint, Q = quit. -1 turns a camera off. The arm only moves through the Pi.</div></section>
 
 <section class="card" id="sLearn" hidden><h2>Learn</h2>
@@ -276,7 +278,7 @@ In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one 
 <table style="width:100%;border-collapse:collapse;margin-top:6px;line-height:1.7">
 <tr><td valign="top"><b>Moves</b></td><td>"home" &middot; "middle" &middot; "pick up" &middot; "dance" &middot; "square five" (1-9)<br>
 "wave" / "say hi" / "hello" &middot; "nod" &middot; "shake your head" &middot; "bow" &middot; "shrug" &middot; "get excited" &middot; "fist bump" &middot; "stand straight"</td></tr>
-<tr><td valign="top"><b>Follow</b></td><td>"follow me" (two cameras, copies your arm) &middot; "follow my hand" (one camera, chases your hand) &middot; "stop following"</td></tr>
+<tr><td valign="top"><b>Follow</b></td><td>"follow me" (both hands, left and right, one camera) &middot; "follow my arm" (two cameras) &middot; "follow my hand" (one hand chases) &middot; "stop following"</td></tr>
 <tr><td valign="top"><b>Modes</b></td><td>"mirror the leader" &middot; "play a game" &middot; "accessory one" / "accessory two" &middot; "learn wave" &middot; "repeat wave" &middot; "list motions" &middot; "status"</td></tr>
 <tr><td valign="top"><b>Talk</b></td><td>"say &lt;anything&gt;" &middot; "who are you" &middot; "how are you" &middot; "tell me a joke" &middot; "what time is it" &middot; "I'm bored" &middot; "I love you" &middot; "are you smart" &middot; "thanks" &middot; "bye" ... or just chat, it answers anything (better with Ollama running)</td></tr>
 <tr><td valign="top"><b>Stop</b></td><td>"stop" (stops everything, no wake word needed) &middot; "shut up" (silences it)</td></tr></table></details>
