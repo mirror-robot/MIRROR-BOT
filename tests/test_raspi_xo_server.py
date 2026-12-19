@@ -93,6 +93,31 @@ class ServerTest(unittest.TestCase):
         self.assertGreater(max(bases) - min(bases), 4000)       # swung left and right
         self.assertEqual(list(self.deltas_of(packets[-1])), self.arm.target("xo_home"))
 
+    def test_gestures_move_and_come_back_home(self):
+        self.ask("HOME")
+        self.drain()
+        for name, joint in (("wave", 4), ("nod", 3), ("shake", 0), ("bow", 2), ("shrug", 1), ("excited", 0), ("fistbump", 2)):
+            self.assertEqual(self.ask("GESTURE " + name), f"OK {name} done")
+            packets = self.drain()
+            values = {self.deltas_of(p)[joint] for p in packets}
+            self.assertGreater(max(values) - min(values), 300, name)
+            self.assertEqual(list(self.deltas_of(packets[-1])), self.arm.target("xo_home"), name)
+
+    def test_unknown_gesture_and_straight_without_a_saved_pose(self):
+        self.assertTrue(self.ask("GESTURE moonwalk").startswith("ERR"))
+        import tempfile
+        old = self.arm.motions_dir
+        self.arm.motions_dir = Path(tempfile.mkdtemp())
+        try:
+            self.assertIn("POSE SAVE straight", self.ask("GESTURE straight"))
+            self.arm.deltas = [100, 200, 300, 400, 500, 600]
+            self.assertEqual(self.ask("POSE SAVE straight"), "OK pose straight saved")
+            self.arm.deltas = [0] * 6
+            self.assertEqual(self.ask("GESTURE straight"), "OK straight done")
+            self.assertEqual(self.arm.deltas, [100, 200, 300, 400, 500, 600])
+        finally:
+            self.arm.motions_dir = old
+
     def test_model_never_loses_and_takes_a_win(self):
         self.assertEqual(self.ask("AI OO.XX....").split()[1], "2")      # O wins at cell 2
         self.assertEqual(self.ask("AI XX.OO....").split()[1], "5")     # O wins at cell 5 (row 4-5)

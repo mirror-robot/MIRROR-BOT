@@ -14,6 +14,8 @@ has arrived, so the next command continues from where the arm is:
     STATUS                    -> OK {json: pose, busy, follower ping, motion files ...}
     HOME | PICK | MID         -> move there (MID = the intermediate pose between pick-up and square)
     DANCE                     -> victory dance, ends at HOME
+    GESTURE <name>            -> wave nod shake bow shrug excited fistbump straight (straight needs POSE SAVE straight first)
+    POSE SAVE <name>          -> remember where the arm is now (used by GESTURE straight)
     SQ <0-8>                  -> move over arm square 0-8 (0 = cell 11 ... 8 = cell 33)
     PLAY <0-8>                -> pick a piece, carry it to the square, release, wait at MID
     SEQ <pose> <pose> ...     -> chain of poses: xo_home xo_pick xo_square_4 ...
@@ -51,6 +53,10 @@ from pathlib import Path
 import leader_udp_test as L
 
 PORT = 5050
+DANCE_SPEED_DPS = 170.0              # the dance is quick
+GESTURE_SPEED_DPS = 150.0
+STRAIGHT_NAME = "pose_straight"
+JOINT_INDEX = {"base": 0, "shoulder": 1, "elbow": 2, "wrist": 3, "roll": 4, "grip": 5}
 STEP_S = 0.02                       # one packet every 20 ms while moving
 GRIP_CLOSED_US = 1359               # gripper pulse when holding a piece (X-O calibration)
 HOME_NAME, PICK_NAME, MID_NAME = "xo_home", "xo_pick", "xo_mid"
@@ -146,11 +152,12 @@ class Arm:
         if not self.dry:
             self.sock.sendto(L.build_motion_packet(self.seq.next(), deltas), self.follower)
 
-    def goto(self, target, label):
+    def goto(self, target, label, speed=None):
         """Glide from the current pose to `target`; returns False if STOP aborted it."""
         start = list(self.deltas)
+        speed = speed or self.speed
         biggest = max(abs(t - s) for t, s in zip(target, start)) / 100.0       # degrees
-        steps = max(1, int(max(0.3, biggest / self.speed) / STEP_S))
+        steps = max(1, int(max(0.15 if speed > self.speed else 0.3, biggest / speed) / STEP_S))
         for k in range(1, steps + 1):
             if self.abort.is_set():
                 return False
@@ -167,8 +174,8 @@ class Arm:
             self.abort.clear()
             self.busy = True
             try:
-                for label, deltas, pause in plan:
-                    if not self.goto(deltas, label):
+                for label, deltas, pause, *speed in plan:                     # optional 4th item: degrees per second
+                    if not self.goto(deltas, label, speed[0] if speed else None):
                         return False
                     time.sleep(pause)
                 return True
@@ -196,9 +203,59 @@ class Arm:
                 pulses[0] += side * 300
                 pulses[4] -= side * 400
                 pulses[5] = 1107 if side < 0 else GRIP_CLOSED_US
-                plan.append(("dance", list(L.pulse_targets_to_deltas(pulses)), 0.1))
-        plan.append((HOME_NAME, self.target(HOME_NAME), 0.0))
+                plan.append(("dance", list(L.pulse_targets_to_deltas(pulses)), 0.0, DANCE_SPEED_DPS))
+        plan.append((HOME_NAME, self.target(HOME_NAME), 0.0, DANCE_SPEED_DPS))
         return plan
+
+    # -- gestures: small moves around the XO home pose; all are symmetric swings that end back at home
+    def gesture_plan(self, name):
+        if name == "straight":
+            path = L.motion_path(STRAIGHT_NAME, self.motions_dir)
+            if not path.exists():
+                raise ValueError("no 'straight' pose saved yet: move the arm straight (MODE MIRROR with the Leader), "
+                                 "then send POSE SAVE straight")
+            samples = L.load_motion(path)
+            return [("straight", list(samples[0]["deltas"]), 0.0)]
+        home = self.pulses(HOME_NAME)
+
+        def pose(**offset):
+            pulses = list(home)
+            for joint, value in offset.items():
+                pulses[JOINT_INDEX[joint]] += value
+            pulses = [max(600, min(2400, v)) for v in pulses]
+            return list(L.pulse_targets_to_deltas(pulses))
+
+        def swings(joint, amount, times, pause=0.05, extra=None):
+            plan = []
+            for _ in range(times):
+                for side in (1, -1):
+                    plan.append((name, pose(**{joint: side * amount}, **(extra or {})), pause, GESTURE_SPEED_DPS))
+            return plan
+
+        back = (HOME_NAME, self.target(HOME_NAME), 0.0, GESTURE_SPEED_DPS)
+        if name == "wave":                                    # hello: twist the wrist like waving, gripper open
+            return swings("roll", 450, 3, extra={"grip": -300}) + [back]
+        if name == "nod":                                     # yes
+            return swings("wrist", 220, 3, pause=0.1) + [back]
+        if name == "shake":                                   # no
+            return swings("base", 260, 3, pause=0.05) + [back]
+        if name == "bow":                                     # slow bow, hold, return
+            return [("bow", pose(elbow=220, wrist=300), 1.0, 40.0), (HOME_NAME, self.target(HOME_NAME), 0.0, 40.0)]
+        if name == "shrug":                                   # dunno
+            return [("shrug", pose(shoulder=170, roll=200), 0.5, GESTURE_SPEED_DPS), back]
+        if name == "excited":                                 # base and wrist wiggle, gripper flaps
+            return swings("base", 200, 4, pause=0.0, extra={"grip": -300}) + [back]
+        if name == "fistbump":                                # close the gripper into a fist, push out, hold, back
+            fist = GRIP_CLOSED_US - home[5]
+            return [("fistbump", pose(shoulder=170, grip=fist), 0.3, GESTURE_SPEED_DPS),
+                    ("fistbump", pose(shoulder=170, elbow=-230, grip=fist), 0.6, 260.0),       # the bump itself
+                    ("fistbump", pose(shoulder=170, grip=fist), 0.2, 120.0),
+                    (HOME_NAME, self.target(HOME_NAME), 0.0, GESTURE_SPEED_DPS)]
+        raise ValueError("gestures: wave nod shake bow shrug excited fistbump straight")
+
+    def save_pose(self, name):
+        """Remember where the arm is now as motions/pose_<name>.json (a one-sample motion)."""
+        L.save_motion(L.motion_path("pose_" + name, self.motions_dir), [{"t_ms": 0, "deltas": list(self.deltas)}])
 
     # -- checks
     def follower_ping(self):
@@ -216,7 +273,7 @@ class Arm:
 
 
 # ----------------------------------------------------------------------------- modes
-MOVING = {"HOME", "PICK", "MID", "SQ", "PLAY", "SEQ", "DANCE", "PLAYAI"}
+MOVING = {"HOME", "PICK", "MID", "SQ", "PLAY", "SEQ", "DANCE", "PLAYAI", "GESTURE"}
 SILENCE_S = 2.0                      # like the Follower: after this long a restarted sender is accepted
 
 
@@ -439,6 +496,22 @@ def handle_line(arm, line, modes=None, hooks=None):
             return f"OK {name}" if ok else "ERR stopped"
         if cmd == "DANCE":
             return "OK DANCE done" if arm.run(arm.dance_plan()) else "ERR stopped"
+        if cmd == "GESTURE":
+            if not args:
+                return "ERR GESTURE needs a name: wave nod shake bow shrug excited fistbump straight"
+            try:
+                plan = arm.gesture_plan(args[0].lower())
+            except ValueError as error:
+                return f"ERR {error}"
+            return f"OK {args[0].lower()} done" if arm.run(plan) else "ERR stopped"
+        if cmd == "POSE":
+            if len(args) == 2 and args[0].upper() == "SAVE":
+                try:
+                    arm.save_pose(args[1].lower())
+                except ValueError as error:
+                    return f"ERR {error}"
+                return f"OK pose {args[1].lower()} saved"
+            return "ERR usage: POSE SAVE <name>"
         if cmd == "SQ":
             square = int(args[0])
             if not 0 <= square <= 8:

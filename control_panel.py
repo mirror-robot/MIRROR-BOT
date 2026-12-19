@@ -18,6 +18,7 @@ Only the standard library is used. The page talks to this program, this program 
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -29,7 +30,7 @@ import xo_pi_client as pi
 
 HERE = Path(__file__).resolve().parent
 ALLOWED = {"PING", "STATUS", "MOTIONS", "MODE", "HOME", "PICK", "MID", "SQ", "PLAY", "DANCE", "STOP", "SEQ",
-           "PLAYAI", "AI", "ACC"}
+           "PLAYAI", "AI", "ACC", "GESTURE", "POSE"}
 
 
 class Panel:
@@ -37,6 +38,7 @@ class Panel:
         self.host, self.port, self.web_port = host, port, web_port
         self.procs = {"xo": None, "follow": None, "voice": None}   # programs started here (and only those)
         self.lock = threading.Lock()
+        self.voice_log = []
 
     def ask(self, line, timeout=120):
         return pi.ask(self.host, self.port, line, timeout)
@@ -161,7 +163,18 @@ class Panel:
             cmd = [sys.executable, str(script), "--panel", f"http://127.0.0.1:{self.web_port}"]
             if body.get("wake") is False:
                 cmd.append("--no-wake")
-            self.procs["voice"] = subprocess.Popen(cmd, cwd=str(script.parent))
+            self.voice_log = []
+            proc = subprocess.Popen(cmd, cwd=str(script.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
+            self.procs["voice"] = proc
+
+            def pump():
+                for line in proc.stdout:
+                    line = line.rstrip()
+                    if line and not any(k in line for k in ('huggingface', 'symlink', 'warnings.warn', 'HF_TOKEN', 'Developer Mode')):
+                        self.voice_log = (self.voice_log + [line])[-12:]
+            threading.Thread(target=pump, daemon=True).start()
         return "OK voice assistant starting (the first start loads the speech model, ~20 s)"
 
     def stop_all(self):
@@ -170,7 +183,7 @@ class Panel:
 
     def state(self):
         out = {"pi_host": f"{self.host}:{self.port}", "xo_running": self.running("xo"),
-               "follow_running": self.running("follow"), "voice_running": self.running("voice")}
+               "follow_running": self.running("follow"), "voice_running": self.running("voice"), "voice_log": self.voice_log[-8:]}
         try:
             reply = self.ask("STATUS", 10)
             out["status"] = json.loads(reply[3:]) if reply.startswith("OK ") else None
@@ -218,6 +231,12 @@ button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight
 <section class="card" id="sManual"><h2>Manual</h2>
 <div class="row"><button data-cmd="HOME">Home</button><button data-cmd="MID">Mid pose</button>
 <button data-cmd="PICK">Pickup</button><button data-cmd="DANCE">Dance</button></div>
+<div class="row" style="margin-top:10px"><span class="pill">moves</span>
+<button data-cmd="GESTURE wave">Wave</button><button data-cmd="GESTURE nod">Nod</button><button data-cmd="GESTURE shake">Shake no</button>
+<button data-cmd="GESTURE bow">Bow</button><button data-cmd="GESTURE shrug">Shrug</button><button data-cmd="GESTURE excited">Excited</button>
+<button data-cmd="GESTURE fistbump">Fist bump</button><button data-cmd="GESTURE straight">Stand straight</button></div>
+<div class="row" style="margin-top:8px"><button data-cmd="POSE SAVE straight">Save current pose as "stand straight"</button></div>
+<div class="hint">To teach "stand straight": switch to Mirror, hold the Leader straight up, switch back, press the Save button above. Until then Stand straight refuses to move.</div>
 <div class="row" style="margin-top:12px"><span class="pill">squares</span>
 <button id="sqMove" class="on">Move over</button><button id="sqPlay">Place a piece</button></div>
 <div class="grid" id="grid" style="margin-top:10px"></div></section>
@@ -252,7 +271,16 @@ In its window: C = set your zero (do this first), SPACE = pause, 1-6 = flip one 
 <section class="card"><h2>Voice assistant</h2>
 <div class="row"><button id="vStart">Start listening</button><button id="vStop">Stop listening</button>
 <label class="pill"><input type="checkbox" id="vWake" checked> say "mirror" first</label><span class="pill" id="pVoice">off</span></div>
-<div class="hint">Say e.g. "mirror, home", "mirror, dance", "mirror, follow me", "mirror, mirror the leader", "mirror, play a game", "mirror, accessory one", "mirror, repeat wave". "Stop" always works, without the word mirror. It only talks to the Pi (through this panel).</div></section>
+<div id="vLog" class="hint" style="font-family:Consolas,monospace;white-space:pre-wrap;color:#e8eaed;min-height:1.4em"></div>
+<details open class="hint"><summary><b>Everything you can say</b> (start with "mirror"; "stop" and "shut up" work alone)</summary>
+<table style="width:100%;border-collapse:collapse;margin-top:6px;line-height:1.7">
+<tr><td valign="top"><b>Moves</b></td><td>"home" &middot; "middle" &middot; "pick up" &middot; "dance" &middot; "square five" (1-9)<br>
+"wave" / "say hi" / "hello" &middot; "nod" &middot; "shake your head" &middot; "bow" &middot; "shrug" &middot; "get excited" &middot; "fist bump" &middot; "stand straight"</td></tr>
+<tr><td valign="top"><b>Follow</b></td><td>"follow me" (two cameras, copies your arm) &middot; "follow my hand" (one camera, chases your hand) &middot; "stop following"</td></tr>
+<tr><td valign="top"><b>Modes</b></td><td>"mirror the leader" &middot; "play a game" &middot; "accessory one" / "accessory two" &middot; "learn wave" &middot; "repeat wave" &middot; "list motions" &middot; "status"</td></tr>
+<tr><td valign="top"><b>Talk</b></td><td>"say &lt;anything&gt;" &middot; "who are you" &middot; "how are you" &middot; "tell me a joke" &middot; "what time is it" &middot; "I'm bored" &middot; "I love you" &middot; "are you smart" &middot; "thanks" &middot; "bye" ... or just chat, it answers anything (better with Ollama running)</td></tr>
+<tr><td valign="top"><b>Stop</b></td><td>"stop" (stops everything, no wake word needed) &middot; "shut up" (silences it)</td></tr></table></details>
+</section>
 
 <section class="card"><button class="stop" id="stop">STOP EVERYTHING</button></section>
 <section class="card"><h2>Log</h2><div id="log"></div></section>
@@ -296,6 +324,7 @@ async function refresh(){let s;try{s=await api('/api/state')}catch(e){pill('#pPi
  const acc=await api('/api/cmd',{line:'ACC'});let a=null;try{a=JSON.parse(acc.reply.slice(3))}catch(e){}
  pill('#pAcc',a?(a.clients.length?('ESP connected, mode '+a.mode+(a.confirmed===a.mode?' confirmed':'')):'no ESP connected'):'not enabled on the Pi',a&&a.clients.length?'ok':'');
  pill('#pXo',s.xo_running?'running':'not running',s.xo_running?'ok':'');
+ $('#vLog').textContent=s.voice_running?((s.voice_log||[]).join('\\n')||'starting... (the speech model takes ~20 s to load)'):'';
  pill('#pFol2',s.follow_running?'running':'not running',s.follow_running?'ok':'');pill('#pVoice',s.voice_running?'listening':'off',s.voice_running?'ok':'');
  const sel=$('#motionSel');const cur=sel.value;if(sel.options.length!==st.motions.length){sel.innerHTML='';st.motions.forEach(m=>{const o=document.createElement('option');o.textContent=m;sel.appendChild(o)});sel.value=cur}
  if(s.xo_running&&chosen!=='xo'){chosen='xo';show('xo')}
