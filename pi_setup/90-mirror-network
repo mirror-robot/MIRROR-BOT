@@ -1,0 +1,31 @@
+#!/bin/sh
+# MIRROR: make the Raspberry Pi answer at <network>.11 on WHICHEVER Wi-Fi it joined.
+# NetworkManager runs this whenever an interface changes state. The Pi joins a saved network and DHCP gives it an
+# address; then this script reads the gateway to see where it is and adds the .11 address on that network:
+#     home router   gateway 192.168.1.1  ->  192.168.1.11
+#     iPhone hotspot gateway 172.20.10.1 ->  172.20.10.11
+# It only ADDS an address to the running interface: no saved connection is changed, nothing is lost if it fails.
+IFACE="$1"
+EVENT="$2"
+WIFI="${MIRROR_WIFI_IFACE:-wlan0}"
+
+[ "$IFACE" = "$WIFI" ] || exit 0
+case "$EVENT" in
+  up|dhcp4-change|reapply) ;;
+  *) exit 0 ;;
+esac
+
+GATEWAY=$(ip -4 route show default dev "$WIFI" | awk '{print $3; exit}')
+[ -n "$GATEWAY" ] || exit 0
+
+PREFIX="${GATEWAY%.*}"                       # 172.20.10  or  192.168.1
+TARGET="$PREFIX.11"
+MASK=$(ip -4 -o addr show dev "$WIFI" | awk 'NR==1 {split($4, a, "/"); print a[2]}')
+[ -n "$MASK" ] || exit 0
+
+if ip -4 -o addr show dev "$WIFI" | grep -q " $TARGET/"; then
+  logger -t mirror-network "$WIFI already has $TARGET (gateway $GATEWAY)"
+else
+  ip addr add "$TARGET/$MASK" dev "$WIFI" && logger -t mirror-network "added $TARGET/$MASK on $WIFI (gateway $GATEWAY)"
+fi
+exit 0
