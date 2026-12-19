@@ -61,7 +61,7 @@ bool settleNetworkProfile() {
   lostSinceMs = 0;
   if (profileDone) return true;
   const IPAddress gw = WiFi.gatewayIP();
-  if (!staticApplied && gw != ROUTER_GATEWAY && gw[0] != 0 && gw[3] == 1) {
+  if (!staticApplied && gw != ROUTER_GATEWAY && gw[0] != 0) {
     hotspotGateway = gw;
     hotspotMask = WiFi.subnetMask();
     if (hotspotMask[0] == 0) hotspotMask = IPAddress(255, 255, 255, 0);
