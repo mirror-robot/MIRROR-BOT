@@ -1,111 +1,117 @@
-# Raspberry Pi
+# MIRROR-BOT
 
-The Raspberry Pi runs the ROS 2 software that connects the leader arm,
-follower arm, and rover. It manages motion modes, mirrors the leader during
-Teach, records joint trajectories, and sends targets to the follower during Replay.
+MIRROR-BOT is a six-joint robotic-arm prototype. The current checkout contains
+two ESP32 firmware sketches, a Raspberry Pi UDP controller, calibrated X-O
+motion poses, and host-side protocol tests.
 
-## Branch workflow
+This repository is a bench prototype. ROS 2, rover integration, a web UI, and
+the X-O game controller are planned work, not implemented components in this
+checkout.
 
-- The subsystem leader and assistant develop and test on `raspi-dev`.
-- The subsystem leader reviews the work and promotes it by pull request
-  to the finalized Raspberry Pi branch.
-- Firmware changes go through the corresponding ESP32 dev branch.
-  Link the matching pull requests when an interface change affects both sides.
+## Current system
 
-## What this team owns
+```text
+Leader ESP32 + six AS5600 sensors
+        │ UDP: 192.168.1.10:5006 → Pi:5005
+        ▼
+Raspberry Pi controller
+        │ UDP: Pi:ephemeral → 192.168.1.9:5007
+        ▼
+Follower ESP32 + PCA9685 + six MG995R servos
+```
 
-- ROS 2 packages, launch files, and Pi-side subsystem interfaces.
-- Leader joint ordering and freshness checks before forwarding targets.
-- Teach recording, Replay execution, and recording status.
-- Motion-mode coordination so only one mode is active at a time
-  and the rover stays stopped during arm modes.
-- Pi-side handling of subsystem disconnects and reconnects.
+The Leader measures joint movement relative to its captured reference pose and
+sends six signed centidegree deltas. The Pi can monitor, forward, learn, and
+repeat those packets. Calibrated X-O files store pulse-width targets; the Pi
+converts them to the same delta packet used by the follower. The Follower
+converts deltas into calibrated PCA9685 pulse targets.
 
-## First milestone
+## Repository layout
 
-Receive all six leader joint readings in the agreed order. Move one
-leader joint at a time and verify that the corresponding reading
-updates. Forward a valid target to one follower servo and confirm
-that the controller reports the applied command.
+```text
+firmware/
+  Leader_arm/LeaderV1.ino       Leader ESP32 firmware
+  Follower_arm/FollowerV1.ino   Follower ESP32 firmware
+leader_udp_test.py               Raspberry Pi controller and UDP protocol
+motions/                         Checked-in X-O poses; runtime recordings ignored
+tests/                           Host-side Python unit tests
+docs/                            Architecture, protocol, calibration, and operations docs
+```
 
-The proposed follower interfaces are `/follower/joint_commands` and
-`/follower/status`. Confirm physical movement separately on the bench.
+Source paths are intentionally unchanged because they are used by Arduino IDE
+and by existing bench procedures.
 
-## Pi Learn/Repeat trial
+## Quick start
 
-The current UDP trial keeps the Leader's six signed centidegree deltas and
-lets the Pi forward or replay them. The configured endpoints are Leader
-`192.168.1.10:5006` → Pi `:5005` and Pi → Follower `192.168.1.9:5007`.
+### Raspberry Pi
 
 From the repository root on the Pi:
 
-```text
+```bash
 python3 leader_udp_test.py monitor
 python3 leader_udp_test.py learn --name first_motion
-# Move the Leader, then press Ctrl+C to save motions/first_motion.json.
+# Move the Leader, then press Ctrl+C to save the motion.
 python3 leader_udp_test.py repeat --name first_motion
 ```
 
-`monitor` is also the default when no subcommand is supplied. During Learn,
-valid packets continue to reach the Follower immediately. Repeat uses the
-recorded timing and generates new packet sequence numbers, so it does not
-replay the Leader's old sequence values. Restart the Follower before the
-first trial if it still has a previous sequence state.
+To send one calibrated X-O pose:
 
-Motion files contain the six joint names and samples with elapsed milliseconds
-(`t_ms`) plus signed centidegree deltas (`deltas`). Runtime recordings are
-ignored by Git.
-
-## X-O calibrated positions
-
-The calibrated X-O positions are stored as Pi motion files:
-
-```text
-motions/xo_square_0.json through motions/xo_square_8.json
-motions/xo_pick.json
-```
-
-Each file stores one target pose in `source_pulses_us`. The Pi converts those
-pulses to signed deltas when the file is sent, so you can edit the pulse values
-directly without recalculating the deltas manually.
-The `lift` position is intentionally not included yet.
-
-The current Follower home pulse calibration is `[1998, 2471, 2780, 2780,
-1358, 1667]` microseconds for Base through Gripper. The callable home pose is
-stored as `motions/xo_home.json`.
-
-To send one calibrated square position from the Pi:
-
-```text
+```bash
+python3 leader_udp_test.py repeat --name xo_home
 python3 leader_udp_test.py repeat --name xo_square_0
-python3 leader_udp_test.py repeat --name xo_square_1
-python3 leader_udp_test.py repeat --name xo_square_8
-```
-
-To send the pickup position:
-
-```text
 python3 leader_udp_test.py repeat --name xo_pick
 ```
 
-To send the calibrated home pose:
+Each X-O file contains one target pose, so a repeat command sends one packet
+and prints `replay 1/1`.
+
+### ESP32 firmware
+
+Open the relevant `.ino` file in Arduino IDE, select the ESP32 board and port,
+compile, and upload. The Follower firmware must be uploaded directly to the
+Follower ESP32; Git and the Raspberry Pi do not flash the board.
+
+The current I²C pins are SDA `21` and SCL `22` for both sketches. Confirm the
+board wiring and power before applying servo commands.
+
+## Calibration model
+
+The Follower home pulse calibration is ordered as Base, Shoulder, Elbow,
+Wrist_Pitch, Wrist_Roll, Gripper:
 
 ```text
-python3 leader_udp_test.py repeat --name xo_home
+[1998, 2471, 2780, 2780, 1358, 1667] µs
 ```
 
-These are single target poses. The servo moves toward each target using its
-own motion behavior; a future X-O controller can add timed intermediate
-samples for coordinated multi-pose trajectories.
+Edit `source_pulses_us` in an X-O JSON file to change a target pose. The Pi
+calculates the signed deltas; do not manually add the old Claude angle offsets
+to these files. See [docs/calibration/xo-poses.md](docs/calibration/xo-poses.md).
 
-## Before opening a pull request
+## Verification
 
-- Record the Raspberry Pi model, ROS 2 distribution, build steps, and launch command.
-- Verify that Teach mirrors the leader while recording. Disconnect the
-  follower and confirm the recording is marked interrupted and excluded
-  from normal Replay.
-- Verify that Replay moves to the first recorded pose, runs the trajectory,
-  and holds the final pose after normal completion.
-- Verify that only one motion mode is active and the rover stays stopped
-  during arm modes.
-- Attach test results and link any matching firmware pull requests.
+Run host-side tests from a configured Python environment:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+For bench verification, check the Follower serial output, then send
+`xo_home`, followed by one X-O pose. The reported target pulses should match
+the pose file. See [docs/testing/bench-bringup.md](docs/testing/bench-bringup.md).
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [UDP motion protocol](docs/protocols/udp-motion.md)
+- [Raspberry Pi operations](docs/operations/raspi.md)
+- [X-O calibration](docs/calibration/xo-poses.md)
+- [Bench bring-up and verification](docs/testing/bench-bringup.md)
+- [Repository contribution guide](docs/CONTRIBUTING.md)
+
+## Security and safety
+
+Wi-Fi credentials are compile-time firmware configuration and must not be
+shared in public commits. Keep the servo power supply separate from the ESP32
+logic supply, use a common ground, and test with a reachable power disconnect.
+Pulse values near or beyond the safe mechanical range must be validated on the
+assembled arm before unattended operation.

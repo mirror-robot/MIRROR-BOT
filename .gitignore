@@ -1,3 +1,10 @@
+# Local/editor artifacts.
+.DS_Store
+.venv/
+FETCH_HEAD
+.superpowers/
+
 # Learn/Repeat recordings are runtime calibration data, not source files.
 /motions/*.json
 /motions/.*.tmp
+!/motions/xo_*.json
